@@ -1,7 +1,19 @@
+import copy
+import threading
 from pathlib import Path
 from typing import Any
 
 import edge_agent.vision as _v
+from edge_agent.vision.calibration import (
+    DEFAULT_CV_WEIGHTS_PATH,
+    apply_cv_feedback,
+    build_default_cv_weights_state,
+    is_cv_weights_customized,
+    load_cv_weights_state,
+    normalize_cv_weights,
+    normalize_cv_weights_state,
+    save_cv_weights_state,
+)
 from shared.schemas import PlantMeasurementMeta
 
 
@@ -123,7 +135,12 @@ def _resolve_onnx_input_size(input_shape: Any) -> tuple[int, int, str]:
     return 256, 256, "NCHW"
 
 
-def _postprocess_onnx_mask(raw_output: Any, orig_w: int, orig_h: int) -> Any:
+def _postprocess_onnx_mask(
+    raw_output: Any,
+    orig_w: int,
+    orig_h: int,
+    threshold: float = 0.5,
+) -> Any:
     """Преобразует выход ONNX-модели в бинарную очищенную маску размера (orig_h, orig_w)."""
     arr = _v.np.asarray(raw_output, dtype=_v.np.float32)
 
@@ -182,7 +199,8 @@ def _postprocess_onnx_mask(raw_output: Any, orig_w: int, orig_h: int) -> Any:
         (orig_w, orig_h),
         interpolation=_v.cv2.INTER_LINEAR,
     )
-    bin_mask_full = (prob_full > 0.5).astype(_v.np.uint8) * 255
+    thr = max(0.05, min(0.95, float(threshold)))
+    bin_mask_full = (prob_full > thr).astype(_v.np.uint8) * 255
 
     kernel_open = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (3, 3))
     kernel_close = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (5, 5))
@@ -195,12 +213,208 @@ def _postprocess_onnx_mask(raw_output: Any, orig_w: int, orig_h: int) -> Any:
     return bin_mask_full
 
 
+def _find_distance_peaks(
+    dist: Any,
+    roi_mask: Any,
+    eff_factor: float,
+    max_dist: float,
+) -> list[tuple[int, int, float]]:
+    """Находит локальные максимумы карты расстояний для разделения слипшихся кустов."""
+    dist_smooth = _v.cv2.GaussianBlur(dist, (5, 5), 0)
+    nms_radius = max(4, round(max_dist * max(0.28, 1.05 - 0.70 * eff_factor)))
+    ksize = 2 * nms_radius + 1
+    kernel_nms = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (ksize, ksize))
+    dil = _v.cv2.dilate(dist_smooth, kernel_nms)
+    min_peak_val = max(2.5, max_dist * max(0.20, 0.55 - 0.35 * eff_factor))
+    peaks_mask = (
+        (dist_smooth >= dil - 1e-4) & (dist_smooth >= min_peak_val) & (roi_mask > 0)
+    ).astype(_v.np.uint8) * 255
+
+    n_peaks, _, p_stats, p_centroids = _v.cv2.connectedComponentsWithStats(peaks_mask)
+    candidates: list[tuple[int, int, float]] = []
+    for p_id in range(1, n_peaks):
+        if p_stats[p_id, _v.cv2.CC_STAT_AREA] <= 0:
+            continue
+        px = round(float(p_centroids[p_id, 0]))
+        py = round(float(p_centroids[p_id, 1]))
+        px = max(0, min(roi_mask.shape[1] - 1, px))
+        py = max(0, min(roi_mask.shape[0] - 1, py))
+        val = float(dist[py, px])
+        candidates.append((px, py, val))
+
+    candidates.sort(key=lambda item: item[2], reverse=True)
+    min_sep = max(6.0, max_dist * max(0.45, 1.15 - 0.65 * eff_factor))
+    min_sep_sq = min_sep * min_sep
+
+    selected: list[tuple[int, int, float]] = []
+    for cx, cy, val in candidates:
+        if all((cx - sx) ** 2 + (cy - sy) ** 2 >= min_sep_sq for sx, sy, _ in selected):
+            selected.append((cx, cy, val))
+    return selected
+
+
+def _split_mask_watershed(
+    bin_mask: Any,
+    watershed_factor: float = 0.0,
+    min_area: float = 150.0,
+    target_plant_count: int | None = None,
+    img_bgr: Any = None,
+) -> Any:
+    """Разделяет соприкасающиеся кусты на бинарной маске через distanceTransform + watershed."""
+    if not _v.CV2_AVAILABLE or bin_mask is None:
+        return bin_mask
+    wf = max(0.0, min(0.95, float(watershed_factor)))
+    if wf <= 0.0 and target_plant_count is None:
+        return bin_mask
+
+    num_cc, cc_labels, cc_stats, _ = _v.cv2.connectedComponentsWithStats(
+        bin_mask, connectivity=8
+    )
+    if num_cc <= 1:
+        return bin_mask
+
+    sig_ids = [
+        cc_id
+        for cc_id in range(1, num_cc)
+        if float(cc_stats[cc_id, _v.cv2.CC_STAT_AREA]) >= max(30.0, min_area * 0.6)
+    ]
+    if (
+        target_plant_count is not None
+        and len(sig_ids) >= target_plant_count
+        and wf <= 0.0
+    ):
+        return bin_mask
+
+    # Сортируем компоненты от самой крупной к меньшей — при target_plant_count делим сначала крупные
+    sig_ids.sort(
+        key=lambda cid: float(cc_stats[cid, _v.cv2.CC_STAT_AREA]),
+        reverse=True,
+    )
+
+    h, w = bin_mask.shape[:2]
+    out_mask = bin_mask.copy()
+    eff_factor = wf if wf > 0.0 else 0.45
+    cur_count = len(sig_ids)
+
+    kernel_2 = _v.cv2.getStructuringElement(_v.cv2.MORPH_RECT, (2, 2))
+
+    for cc_id in sig_ids:
+        if (
+            target_plant_count is not None
+            and cur_count >= target_plant_count
+            and wf <= 0.0
+        ):
+            break
+        area = float(cc_stats[cc_id, _v.cv2.CC_STAT_AREA])
+        if area < max(60.0, min_area * 1.15):
+            continue
+
+        x = int(cc_stats[cc_id, _v.cv2.CC_STAT_LEFT])
+        y = int(cc_stats[cc_id, _v.cv2.CC_STAT_TOP])
+        cw = int(cc_stats[cc_id, _v.cv2.CC_STAT_WIDTH])
+        ch = int(cc_stats[cc_id, _v.cv2.CC_STAT_HEIGHT])
+        x0 = max(0, x - 2)
+        y0 = max(0, y - 2)
+        x1 = min(w, x + cw + 2)
+        y1 = min(h, y + ch + 2)
+
+        comp_slice = cc_labels[y0:y1, x0:x1] == cc_id
+        roi_mask = comp_slice.astype(_v.np.uint8) * 255
+
+        dist = _v.cv2.distanceTransform(roi_mask, _v.cv2.DIST_L2, 5)
+        max_dist = float(dist.max())
+        if max_dist < 4.0:
+            continue
+
+        peaks = _find_distance_peaks(dist, roi_mask, eff_factor, max_dist)
+        seed_regions: list[Any] = []
+
+        if len(peaks) >= 2:
+            if target_plant_count is not None and cur_count < target_plant_count:
+                max_seeds = max(2, target_plant_count - cur_count + 1)
+                peaks = peaks[:max_seeds]
+            for idx, (px, py, local_d) in enumerate(peaks):
+                d_other = min(
+                    ((px - ox) ** 2 + (py - oy) ** 2) ** 0.5
+                    for j, (ox, oy, _) in enumerate(peaks)
+                    if j != idx
+                )
+                seed_r = min(
+                    max(3, round(local_d * 0.65)),
+                    max(2, round(d_other * 0.42)),
+                )
+                seed_m = _v.np.zeros(roi_mask.shape, dtype=_v.np.uint8)
+                _v.cv2.circle(seed_m, (px, py), seed_r, 255, -1)
+                seed_m[roi_mask == 0] = 0
+                if _v.np.any(seed_m > 0):
+                    seed_regions.append(seed_m > 0)
+        else:
+            fg_thresh = max(0.25, min(0.85, eff_factor)) * max_dist
+            fg_mask = (dist >= fg_thresh).astype(_v.np.uint8) * 255
+            n_fg, fg_labels, fg_stats, _ = _v.cv2.connectedComponentsWithStats(fg_mask)
+            for fg_id in range(1, n_fg):
+                if float(fg_stats[fg_id, _v.cv2.CC_STAT_AREA]) >= 4.0:
+                    seed_regions.append(fg_labels == fg_id)
+
+        if len(seed_regions) < 2:
+            continue
+
+        markers = _v.np.zeros(roi_mask.shape, dtype=_v.np.int32)
+        markers[roi_mask == 0] = 1
+        for seed_idx, region in enumerate(seed_regions):
+            markers[region] = seed_idx + 2
+
+        if img_bgr is not None and img_bgr.shape[:2] == (h, w):
+            ws_bgr = _v.np.ascontiguousarray(img_bgr[y0:y1, x0:x1])
+        else:
+            ws_bgr = _v.np.full((*roi_mask.shape, 3), 128, dtype=_v.np.uint8)
+        _v.cv2.watershed(ws_bgr, markers)
+
+        boundary = ((markers == -1) & (roi_mask > 0)).astype(_v.np.uint8) * 255
+        if not _v.np.any(boundary > 0):
+            continue
+        boundary = _v.cv2.dilate(boundary, kernel_2, iterations=1)
+
+        roi_split = roi_mask.copy()
+        roi_split[boundary > 0] = 0
+
+        n_sub, _, sub_stats, _ = _v.cv2.connectedComponentsWithStats(
+            roi_split, connectivity=8
+        )
+        valid_sub = sum(
+            1
+            for sid in range(1, n_sub)
+            if float(sub_stats[sid, _v.cv2.CC_STAT_AREA]) >= max(25.0, min_area * 0.5)
+        )
+        if valid_sub >= 2:
+            roi_out = out_mask[y0:y1, x0:x1]
+            roi_out[comp_slice & (boundary > 0)] = 0
+            cur_count += valid_sub - 1
+
+    return out_mask
+
+
 class VisionPipeline:
     """Пайплайн компьютерного зрения: детекция ArUco-маркеров и сегментация растений."""
 
-    def __init__(self, model_path: Path | None = None, mock_mode: bool = False):
+    def __init__(
+        self,
+        model_path: Path | None = None,
+        mock_mode: bool = False,
+        weights_path: Path | None = None,
+        cv_weights: dict[str, Any] | None = None,
+    ):
         self.model_path = model_path
         self.mock_mode = mock_mode
+        self.weights_path: Path = (
+            Path(weights_path) if weights_path is not None else DEFAULT_CV_WEIGHTS_PATH
+        )
+        self._weights_lock = threading.RLock()
+        self._weights_state: dict[str, Any] = load_cv_weights_state(self.weights_path)
+        if cv_weights is not None:
+            self._weights_state = normalize_cv_weights_state(
+                cv_weights, base_state=self._weights_state
+            )
         self._session: Any = None
         self._model_loaded = False
         self._session_load_failed = False
@@ -211,6 +425,43 @@ class VisionPipeline:
         self._aruco_dict_entries: list[tuple[str, int]] = []
         self._aruco_module_id: int | None = None
         self._init_aruco_detectors()
+
+    def get_weights_state(self) -> dict[str, Any]:
+        """Возвращает копию текущего состояния калибровочных весов CV."""
+        with self._weights_lock:
+            return copy.deepcopy(self._weights_state)
+
+    def get_weights(self) -> dict[str, Any]:
+        """Возвращает копию словаря активных весов CV."""
+        with self._weights_lock:
+            return dict(self._weights_state["weights"])
+
+    def is_weights_customized(self) -> bool:
+        """Возвращает True, если веса отличаются от заводских или применялись поправки."""
+        with self._weights_lock:
+            return is_cv_weights_customized(self._weights_state)
+
+    def set_weights_state(
+        self,
+        state: dict[str, Any] | None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Применяет новое состояние или словарь весов CV и при необходимости сохраняет на диск."""
+        with self._weights_lock:
+            self._weights_state = normalize_cv_weights_state(
+                state, base_state=self._weights_state
+            )
+            if persist:
+                save_cv_weights_state(self.weights_path, self._weights_state)
+            return copy.deepcopy(self._weights_state)
+
+    def reset_weights(self, persist: bool = True) -> dict[str, Any]:
+        """Сбрасывает веса CV к заводским значениям."""
+        with self._weights_lock:
+            self._weights_state = build_default_cv_weights_state()
+            if persist:
+                save_cv_weights_state(self.weights_path, self._weights_state)
+            return copy.deepcopy(self._weights_state)
 
     def _init_aruco_detectors(self) -> None:
         """Предсоздаёт и кэширует DetectorParameters, словари и ArucoDetector для всех ARUCO_DICTIONARY_IDS."""
@@ -611,6 +862,60 @@ class VisionPipeline:
         # Обратная совместимость для 'auto' и неизвестных значений
         return "onnx" if onnx_ready else "hsv"
 
+    def _resolve_active_weights(
+        self, weights_override: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Возвращает нормализованные веса CV (с учётом опционального override)."""
+        if weights_override is not None:
+            return normalize_cv_weights({**self.get_weights(), **weights_override})
+        return self.get_weights()
+
+    def _finalize_mask_and_annotate(
+        self,
+        *,
+        img: Any,
+        bin_mask_full: Any,
+        min_area: float,
+        weights: dict[str, Any],
+        target_plant_count: int | None = None,
+        aruco_area_px: float | None = None,
+        aruco_size_mm: float | None = None,
+        inst_name: str | None = None,
+        culture_name: str | None = None,
+        camera_name: str | None = None,
+        captured_at: str | None = None,
+        aruco_corners: Any = None,
+        color_marker_corners: Any = None,
+    ) -> tuple[bytes, list[PlantMeasurementMeta]]:
+        """Разделяет слипшиеся кусты на маске, находит контуры и строит аннотированный кадр."""
+        ws_factor = float(weights.get("watershed_factor", 0.0))
+        if ws_factor > 0.0 or target_plant_count is not None:
+            bin_mask_full = _split_mask_watershed(
+                bin_mask_full,
+                watershed_factor=ws_factor,
+                min_area=min_area,
+                target_plant_count=target_plant_count,
+                img_bgr=img,
+            )
+
+        raw_contours, _ = _v.cv2.findContours(
+            bin_mask_full, _v.cv2.RETR_EXTERNAL, _v.cv2.CHAIN_APPROX_SIMPLE
+        )
+        return self._build_measurements_and_annotate(
+            img=img,
+            bin_mask_full=bin_mask_full,
+            raw_contours=raw_contours,
+            min_area=min_area,
+            aruco_area_px=aruco_area_px,
+            aruco_size_mm=aruco_size_mm,
+            inst_name=inst_name,
+            culture_name=culture_name,
+            camera_name=camera_name,
+            captured_at=captured_at,
+            aruco_corners=aruco_corners,
+            color_marker_corners=color_marker_corners,
+        )
+
     def segment_plants(
         self,
         image_bytes: bytes | Any,
@@ -623,6 +928,8 @@ class VisionPipeline:
         aruco_corners: Any = None,
         color_marker_corners: Any = None,
         segmentation_mode: str = "auto",
+        weights_override: dict[str, Any] | None = None,
+        target_plant_count: int | None = None,
     ) -> tuple[bytes, list[PlantMeasurementMeta]]:
         """Выполняет сегментацию растений и отрисовку маски на кадре.
 
@@ -650,6 +957,8 @@ class VisionPipeline:
                 captured_at=captured_at,
                 aruco_corners=aruco_corners,
                 color_marker_corners=color_marker_corners,
+                weights_override=weights_override,
+                target_plant_count=target_plant_count,
             )
 
         # 2. Ленивая загрузка ONNX-сессии (в mock_mode разрешаем, если ONNX доступен)
@@ -665,6 +974,8 @@ class VisionPipeline:
                 captured_at=captured_at,
                 aruco_corners=aruco_corners,
                 color_marker_corners=color_marker_corners,
+                weights_override=weights_override,
+                target_plant_count=target_plant_count,
             )
 
         try:
@@ -673,6 +984,7 @@ class VisionPipeline:
                 return _ensure_jpeg_bytes(image_bytes), []
 
             h, w = img.shape[:2]
+            weights = self._resolve_active_weights(weights_override)
 
             input_meta = session.get_inputs()[0]
             input_name = input_meta.name
@@ -691,19 +1003,24 @@ class VisionPipeline:
                 tensor = _v.np.transpose(rgb, (2, 0, 1))[_v.np.newaxis, ...]
 
             outputs = session.run(None, {input_name: tensor})
-            bin_mask_full = _postprocess_onnx_mask(outputs[0], orig_w=w, orig_h=h)
-
-            raw_contours, _ = _v.cv2.findContours(
-                bin_mask_full, _v.cv2.RETR_EXTERNAL, _v.cv2.CHAIN_APPROX_SIMPLE
+            bin_mask_full = _postprocess_onnx_mask(
+                outputs[0],
+                orig_w=w,
+                orig_h=h,
+                threshold=float(weights["onnx_threshold"]),
             )
 
-            # Адаптивный порог минимальной площади от разрешения кадра: max(150.0, (w * h) * 0.0005)
-            min_area = max(150.0, float(w * h) * 0.0005)
-            annotated_bytes, measurements = self._build_measurements_and_annotate(
+            # Адаптивный порог минимальной площади от разрешения кадра с учётом калибровки
+            min_area = max(
+                20.0,
+                max(150.0, float(w * h) * 0.0005) * float(weights["min_area_factor"]),
+            )
+            annotated_bytes, measurements = self._finalize_mask_and_annotate(
                 img=img,
                 bin_mask_full=bin_mask_full,
-                raw_contours=raw_contours,
                 min_area=min_area,
+                weights=weights,
+                target_plant_count=target_plant_count,
                 aruco_area_px=aruco_area_px,
                 aruco_size_mm=aruco_size_mm,
                 inst_name=inst_name,
@@ -729,6 +1046,8 @@ class VisionPipeline:
                 captured_at=captured_at,
                 aruco_corners=aruco_corners,
                 color_marker_corners=color_marker_corners,
+                weights_override=weights_override,
+                target_plant_count=target_plant_count,
             )
 
     def _segment_plants_hsv(
@@ -742,6 +1061,8 @@ class VisionPipeline:
         captured_at: str | None = None,
         aruco_corners: Any = None,
         color_marker_corners: Any = None,
+        weights_override: dict[str, Any] | None = None,
+        target_plant_count: int | None = None,
     ) -> tuple[bytes, list[PlantMeasurementMeta]]:
         """Сегментация растений в mock-режиме по цветовому порогу HSV."""
         if not _v.CV2_AVAILABLE:
@@ -753,36 +1074,49 @@ class VisionPipeline:
                 return _ensure_jpeg_bytes(image_bytes), []
 
             h, w = img.shape[:2]
-            # Адаптивный порог минимальной площади от разрешения кадра: отсекает мелкий шум теней
-            min_area = max(350.0, float(w * h) * 0.0012)
+            weights = self._resolve_active_weights(weights_override)
+
+            # Адаптивный порог минимальной площади от разрешения кадра с учётом калибровки
+            min_area = max(
+                20.0,
+                max(350.0, float(w * h) * 0.0012) * float(weights["min_area_factor"]),
+            )
 
             # Шумоподавление перед HSV, чтобы убрать матричный цветовой шум камеры в тёмных участках
             denoised = _v.cv2.medianBlur(img, 5)
             denoised = _v.cv2.GaussianBlur(denoised, (3, 3), 0)
             hsv = _v.cv2.cvtColor(denoised, _v.cv2.COLOR_BGR2HSV)
-            # Повышены пороги S >= 80 и V >= 60 для фильтрации тёмного и слабонасыщенного фона
-            lower_green = _v.np.array([30, 80, 60], dtype=_v.np.uint8)
-            upper_green = _v.np.array([85, 255, 255], dtype=_v.np.uint8)
+
+            lower_green = _v.np.array(
+                [int(weights["h_min"]), int(weights["s_min"]), int(weights["v_min"])],
+                dtype=_v.np.uint8,
+            )
+            upper_green = _v.np.array(
+                [int(weights["h_max"]), 255, 255],
+                dtype=_v.np.uint8,
+            )
             mask = _v.cv2.inRange(hsv, lower_green, upper_green)
 
-            # Морфологическая очистка: удаление мелкого шума (OPEN 3x3) и склейка разрывов/теней внутри куста (CLOSE 9x9)
+            # Морфологическая очистка: удаление мелкого шума (OPEN 3x3) и склейка разрывов внутри куста (CLOSE)
             kernel_open = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (3, 3))
-            kernel_close = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (9, 9))
             mask = _v.cv2.morphologyEx(
                 mask, _v.cv2.MORPH_OPEN, kernel_open, iterations=1
             )
-            mask = _v.cv2.morphologyEx(
-                mask, _v.cv2.MORPH_CLOSE, kernel_close, iterations=1
-            )
+            merge_px = max(1, int(weights["merge_distance_px"]))
+            if merge_px > 1:
+                kernel_close = _v.cv2.getStructuringElement(
+                    _v.cv2.MORPH_ELLIPSE, (merge_px, merge_px)
+                )
+                mask = _v.cv2.morphologyEx(
+                    mask, _v.cv2.MORPH_CLOSE, kernel_close, iterations=1
+                )
 
-            raw_contours, _ = _v.cv2.findContours(
-                mask, _v.cv2.RETR_EXTERNAL, _v.cv2.CHAIN_APPROX_SIMPLE
-            )
-            annotated_bytes, measurements = self._build_measurements_and_annotate(
+            annotated_bytes, measurements = self._finalize_mask_and_annotate(
                 img=img,
                 bin_mask_full=mask,
-                raw_contours=raw_contours,
                 min_area=min_area,
+                weights=weights,
+                target_plant_count=target_plant_count,
                 aruco_area_px=aruco_area_px,
                 aruco_size_mm=aruco_size_mm,
                 inst_name=inst_name,
@@ -829,3 +1163,169 @@ class VisionPipeline:
         if not annotated_bytes:
             annotated_bytes = _ensure_jpeg_bytes(image_bytes)
         return annotated_bytes, aruco_area, measurements
+
+    def relabel_capture(
+        self,
+        image_input: bytes | str | Path | Any,
+        *,
+        plant_count: int | None = None,
+        area_direction: str | None = None,
+        area_value: float | None = None,
+        weights_state: dict[str, Any] | None = None,
+        feedback_already_applied: bool = False,
+        inst_name: str | None = None,
+        culture_name: str | None = None,
+        camera_name: str | None = None,
+        captured_at: str | None = None,
+        aruco_size_mm: float | None = None,
+        segmentation_mode: str = "auto",
+        persist: bool = True,
+    ) -> tuple[bytes, float | None, list[PlantMeasurementMeta], dict[str, Any]]:
+        """Переразмечает кадр с учётом поправок пользователя, обновляет и возвращает веса CV."""
+        raw_input: bytes | Any = image_input
+        if isinstance(image_input, (str, Path)):
+            raw_input = Path(image_input).read_bytes()
+
+        img = _decode_bgr_input(raw_input)
+        cv_input = img if img is not None else raw_input
+        aruco_area, aruco_corners = self.detect_aruco_details(cv_input)
+        color_corners, _ = self.detect_color_marker_details(cv_input)
+
+        base_state = (
+            normalize_cv_weights_state(
+                weights_state, base_state=self.get_weights_state()
+            )
+            if weights_state is not None
+            else self.get_weights_state()
+        )
+        base_weights = dict(base_state["weights"])
+
+        has_correction = (
+            plant_count is not None
+            or area_direction is not None
+            or area_value is not None
+        )
+
+        # Первичный замер на исходных весах для расчёта дельты feedback
+        annotated_bytes, measurements = self.segment_plants(
+            cv_input,
+            aruco_area_px=aruco_area,
+            aruco_size_mm=aruco_size_mm,
+            inst_name=inst_name,
+            culture_name=culture_name,
+            camera_name=camera_name,
+            captured_at=captured_at,
+            aruco_corners=aruco_corners,
+            color_marker_corners=color_corners,
+            segmentation_mode=segmentation_mode,
+            weights_override=base_weights,
+        )
+
+        updated_state = copy.deepcopy(base_state)
+        if has_correction and not feedback_already_applied:
+            det_area_px = sum(m.area_px for m in measurements)
+            det_area_cm2_vals = [
+                m.area_cm2 for m in measurements if m.area_cm2 is not None
+            ]
+            det_area_cm2 = sum(det_area_cm2_vals) if det_area_cm2_vals else None
+            updated_state = apply_cv_feedback(
+                base_state,
+                plant_count=plant_count,
+                area_direction=area_direction,
+                area_value=area_value,
+                detected_count=len(measurements),
+                detected_area_px=det_area_px,
+                detected_area_cm2=det_area_cm2,
+            )
+
+        best_weights = dict(updated_state["weights"])
+        if has_correction:
+            annotated_bytes, measurements = self.segment_plants(
+                cv_input,
+                aruco_area_px=aruco_area,
+                aruco_size_mm=aruco_size_mm,
+                inst_name=inst_name,
+                culture_name=culture_name,
+                camera_name=camera_name,
+                captured_at=captured_at,
+                aruco_corners=aruco_corners,
+                color_marker_corners=color_corners,
+                segmentation_mode=segmentation_mode,
+                weights_override=best_weights,
+                target_plant_count=plant_count,
+            )
+
+        # Если количество кустов всё ещё отличается от целевого — докручиваем параметры под кадр
+        if (
+            plant_count is not None
+            and plant_count >= 0
+            and len(measurements) != plant_count
+        ):
+            best_diff = abs(len(measurements) - plant_count)
+            candidates: list[dict[str, Any]] = []
+            if len(measurements) < plant_count:
+                cur_ws = float(best_weights["watershed_factor"])
+                for ws in (max(0.4, cur_ws), 0.55, 0.72, 0.85):
+                    candidates.append(
+                        {
+                            **best_weights,
+                            "watershed_factor": ws,
+                            "merge_distance_px": max(
+                                1, int(best_weights["merge_distance_px"]) - 3
+                            ),
+                        }
+                    )
+                candidates.append(
+                    {
+                        **best_weights,
+                        "watershed_factor": 0.75,
+                        "merge_distance_px": 1,
+                        "min_area_factor": max(
+                            0.25, float(best_weights["min_area_factor"]) * 0.55
+                        ),
+                    }
+                )
+            else:
+                cur_maf = float(best_weights["min_area_factor"])
+                for mul in (1.5, 2.2, 3.5):
+                    candidates.append(
+                        {
+                            **best_weights,
+                            "min_area_factor": min(8.0, cur_maf * mul),
+                            "watershed_factor": 0.0,
+                            "merge_distance_px": min(
+                                25, int(best_weights["merge_distance_px"]) + 4
+                            ),
+                        }
+                    )
+
+            for cand_raw in candidates:
+                cand = normalize_cv_weights(cand_raw)
+                cand_ann, cand_meas = self.segment_plants(
+                    cv_input,
+                    aruco_area_px=aruco_area,
+                    aruco_size_mm=aruco_size_mm,
+                    inst_name=inst_name,
+                    culture_name=culture_name,
+                    camera_name=camera_name,
+                    captured_at=captured_at,
+                    aruco_corners=aruco_corners,
+                    color_marker_corners=color_corners,
+                    segmentation_mode=segmentation_mode,
+                    weights_override=cand,
+                    target_plant_count=plant_count,
+                )
+                diff = abs(len(cand_meas) - plant_count)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_weights = cand
+                    annotated_bytes = cand_ann
+                    measurements = cand_meas
+                    if diff == 0:
+                        break
+
+        updated_state["weights"] = normalize_cv_weights(best_weights)
+        saved_state = self.set_weights_state(updated_state, persist=persist)
+        if not annotated_bytes:
+            annotated_bytes = _ensure_jpeg_bytes(raw_input)
+        return annotated_bytes, aruco_area, measurements, saved_state

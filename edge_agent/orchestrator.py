@@ -13,7 +13,11 @@ from edge_agent.config import EdgeConfig
 from edge_agent.hardware import HardwareManager, get_hardware_telemetry
 from edge_agent.live_stream import LiveStreamManager
 from edge_agent.offline_queue import flush_queue, get_queue_count, save_to_queue
-from edge_agent.vision import VisionPipeline, apply_rgb_to_jpeg_bytes
+from edge_agent.vision import (
+    VisionPipeline,
+    apply_rgb_to_jpeg_bytes,
+    normalize_cv_weights_state,
+)
 from shared.pins import DEFAULT_COLOR_HEX, normalize_hex_color, parse_gpio_pins
 from shared.schemas import (
     CaptureMeta,
@@ -148,6 +152,24 @@ class AutoColorCalibrateCommandHandler(BaseCommandHandler):
         orchestrator._handle_auto_color_calibrate(cmd)
 
 
+class SyncCvWeightsCommandHandler(BaseCommandHandler):
+    """Обработчик команды синхронизации весов CV без блокировки съёмки."""
+
+    requires_lock = False
+
+    def _run(self, orchestrator: "EdgeOrchestrator", cmd: CommandItem) -> None:
+        orchestrator._handle_sync_cv_weights(cmd)
+
+
+class ResetCvWeightsCommandHandler(BaseCommandHandler):
+    """Обработчик команды сброса весов CV к заводским без блокировки съёмки."""
+
+    requires_lock = False
+
+    def _run(self, orchestrator: "EdgeOrchestrator", cmd: CommandItem) -> None:
+        orchestrator._handle_reset_cv_weights(cmd)
+
+
 class EdgeOrchestrator:
     """Главный оркестратор фоновых циклов Edge-агента."""
 
@@ -175,6 +197,7 @@ class EdgeOrchestrator:
         self.vision = vision or VisionPipeline(
             model_path=config.model_path,
             mock_mode=(config.hardware_mode == "mock"),
+            weights_path=config.cv_weights_path,
         )
         self.live_stream = LiveStreamManager(
             mode=config.hardware_mode,
@@ -230,6 +253,8 @@ class EdgeOrchestrator:
             "GET_CAMERA_CONTROLS": GetCameraControlsCommandHandler(),
             "SET_CAMERA_CONTROLS": SetCameraControlsCommandHandler(),
             "AUTO_COLOR_CALIBRATE": AutoColorCalibrateCommandHandler(),
+            "SYNC_CV_WEIGHTS": SyncCvWeightsCommandHandler(),
+            "RESET_CV_WEIGHTS": ResetCvWeightsCommandHandler(),
         }
 
     def start(self) -> None:
@@ -464,6 +489,76 @@ class EdgeOrchestrator:
         caps = caps_fn()
         return caps if isinstance(caps, dict) else None
 
+    def _get_cv_weights_meta(self) -> tuple[bool, int]:
+        """Возвращает (cv_weights_customized, cv_correction_count) у активного VisionPipeline."""
+        customized = False
+        cust_fn = getattr(self.vision, "is_weights_customized", None)
+        if callable(cust_fn):
+            try:
+                customized = bool(cust_fn())
+            except Exception:  # noqa: BLE001
+                customized = False
+
+        correction_count = 0
+        state_fn = getattr(self.vision, "get_weights_state", None)
+        if callable(state_fn):
+            try:
+                state = state_fn()
+                if isinstance(state, dict):
+                    correction_count = max(
+                        0, int(state.get("correction_count", 0) or 0)
+                    )
+            except Exception:  # noqa: BLE001
+                correction_count = 0
+        return customized, correction_count
+
+    def _apply_cv_weights_state(
+        self,
+        raw_weights: dict[str, Any],
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Применяет веса/состояние CV к self.vision и live_stream.vision (если создана)."""
+        setter = getattr(self.vision, "set_weights_state", None)
+        if callable(setter):
+            updated_state = setter(raw_weights, persist=persist)
+        else:
+            updated_state = normalize_cv_weights_state(raw_weights)
+
+        live_vision = getattr(self.live_stream, "vision", None)
+        if live_vision is not None and live_vision is not self.vision:
+            live_setter = getattr(live_vision, "set_weights_state", None)
+            if callable(live_setter):
+                live_setter(updated_state, persist=False)
+        return updated_state
+
+    def _reset_cv_weights_in_pipelines(self, persist: bool = True) -> dict[str, Any]:
+        """Сбрасывает веса CV к заводским в self.vision и live_stream.vision (если создана)."""
+        resetter = getattr(self.vision, "reset_weights", None)
+        if callable(resetter):
+            updated_state = resetter(persist=persist)
+        else:
+            updated_state = normalize_cv_weights_state(None)
+
+        live_vision = getattr(self.live_stream, "vision", None)
+        if live_vision is not None and live_vision is not self.vision:
+            live_resetter = getattr(live_vision, "reset_weights", None)
+            if callable(live_resetter):
+                live_resetter(persist=False)
+        return updated_state
+
+    def _sync_cv_weights_from_heartbeat(self, raw_weights: dict[str, Any]) -> None:
+        """Применяет веса CV из HeartbeatResponse при изменении относительно локальных."""
+        state_fn = getattr(self.vision, "get_weights_state", None)
+        if callable(state_fn):
+            cur_state = state_fn()
+            if isinstance(cur_state, dict):
+                target = normalize_cv_weights_state(raw_weights, base_state=cur_state)
+                if target.get("weights") == cur_state.get("weights") and int(
+                    target.get("correction_count", 0) or 0
+                ) == int(cur_state.get("correction_count", 0) or 0):
+                    return
+        self._apply_cv_weights_state(raw_weights, persist=True)
+
     def perform_heartbeat(self) -> None:
         """Выполняет одну итерацию отправки Heartbeat и применения конфигурации."""
         hb_started_at = time.monotonic()
@@ -496,6 +591,11 @@ class EdgeOrchestrator:
             software_kwargs["onnx_available"] = onnx_avail
         if "onnx_unavailable_reason" in sw_fields:
             software_kwargs["onnx_unavailable_reason"] = onnx_reason
+        cv_customized, cv_correction_count = self._get_cv_weights_meta()
+        if "cv_weights_customized" in sw_fields:
+            software_kwargs["cv_weights_customized"] = cv_customized
+        if "cv_correction_count" in sw_fields:
+            software_kwargs["cv_correction_count"] = cv_correction_count
         software_info = HeartbeatSoftware(**software_kwargs)
 
         hardware_info = get_hardware_telemetry(
@@ -546,6 +646,9 @@ class EdgeOrchestrator:
                 self.active_installations,
                 hb_started_at=hb_started_at,
             )
+            resp_cv_weights = getattr(resp, "cv_weights", None)
+            if isinstance(resp_cv_weights, dict) and resp_cv_weights:
+                self._sync_cv_weights_from_heartbeat(resp_cv_weights)
 
             if getattr(self.live_stream, "is_running", False) and getattr(
                 self.live_stream, "active_camera_id", None
@@ -1655,6 +1758,45 @@ class EdgeOrchestrator:
                 debug_log_line=(
                     f"[COLOR] AUTO_COLOR_CALIBRATE preview={preview} {hw_id} -> {rgb_dict}"
                 ),
+            ),
+        )
+
+    def _handle_sync_cv_weights(self, cmd: CommandItem) -> None:
+        """Применяет веса CV из payload команды и сохраняет их в cv_weights.json."""
+        payload = cmd.payload if isinstance(cmd.payload, dict) else None
+        if not payload:
+            self.client.send_command_result(
+                cmd.id,
+                CommandResult(
+                    status="error",
+                    result_message="Отсутствуют веса CV в payload команды SYNC_CV_WEIGHTS",
+                ),
+            )
+            return
+
+        updated_state = self._apply_cv_weights_state(payload, persist=True)
+        self.client.send_command_result(
+            cmd.id,
+            CommandResult(
+                status="done",
+                result_message="Веса CV синхронизированы",
+                data={"cv_weights": updated_state},
+                debug_log_line=(
+                    f"[CV] SYNC_CV_WEIGHTS -> correction_count={updated_state.get('correction_count', 0)}"
+                ),
+            ),
+        )
+
+    def _handle_reset_cv_weights(self, cmd: CommandItem) -> None:
+        """Сбрасывает веса CV к заводским значениям и сохраняет их в cv_weights.json."""
+        updated_state = self._reset_cv_weights_in_pipelines(persist=True)
+        self.client.send_command_result(
+            cmd.id,
+            CommandResult(
+                status="done",
+                result_message="Веса CV сброшены к заводским",
+                data={"cv_weights": updated_state},
+                debug_log_line="[CV] RESET_CV_WEIGHTS -> defaults",
             ),
         )
 
