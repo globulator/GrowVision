@@ -4,11 +4,11 @@
 Обновляется после каждого события. История — не более 15 последних строк.
 
 ## Сейчас
-- Текущий этап: 16
-- Название этапа: Единый интерактивный мастер установки и развёртывания GrowVision (`install.sh` + `scripts/installer.py`), топологии A/B/C, проверка железа/NetBird, systemd-юниты и нормализация `TELEGRAM_PROXY`
-- Режим: FAST (coordinator2 + builder2)
+- Текущий этап: 17
+- Название этапа: Единая БД `growvision.db` и меню управления БД, единая ВК-авторизация Web UI с `bio-pass` и инвайтами, права ролей, блокировка офлайн-ESP, переключатель ONNX/HSV в Live, интервал эмуляции и мобильное бургер-меню
+- Режим: FAST (coordinator2 + параллельные builder2)
 - Статус: DONE
-- Итераций ревью: 0 из 3
+- Итераций ревью: 1 из 3
 - Ждём от пользователя: задачи следующего этапа
 
 ## Активные агенты
@@ -18,12 +18,13 @@
 | — | — | — | — | — |
 
 ## Коммиты текущего этапа
-- a330bcc fix(telegram_bot): normalize socks:// proxy scheme in TELEGRAM_PROXY
-- 8cd7228 feat(installer): add unified installer wizard, tests and deployment docs
-- Слияние stage-16/installer-wizard в main, версия 0.9.7 (тег v0.9.7)
+- e54d502 feat(server): unify db, add maintenance, vk auth, biologist light roles and seg caps
+- 3a509ad feat(edge_agent): add seg capabilities, live seg sync and dynamic mock interval
+- a97555a feat(web): add unified vk auth, db modal, role checks, offline esp lock and mobile menu
+- Слияние stage-17/ui-vk-roles-db-and-mobile в main, версия 0.9.8 (тег v0.9.8)
 
 ## Последний вердикт ревью
-- Вердикт: PASS (по этапу 16, итераций ревью: 0/3)
+- Вердикт: PASS (по этапу 17, итераций ревью: 1/3)
 - Открытые дефекты: —
 
 ## Закрытые этапы
@@ -66,9 +67,9 @@
 - Этап 12: Поддержка 3-пиновых RGB-лент с памятью HEX (#RRGGBB), PWM-драйвер с нейтральным #FFFFFF при съёмке и радугой в RELAY_TEST, палитра/ползунки Web UI, HEX-меню в боте и CLI (принят после ревью, слит в main, версия 0.9.3)
 - Этап 15: Полное удаление кодов подтверждения Telegram, автономная регистрация/профиль в Web UI в 1 шаг с telegram-lookup и ссылками telegram_url (принят после ревью, слит в main, версия 0.9.6)
 - Этап 16: Единый интерактивный мастер установки (`install.sh` + `scripts/installer.py`), 6 профилей, топологии A/B/C, автодетект железа/NetBird, systemd-юниты и нормализация `TELEGRAM_PROXY` (принят после ревью, слит в main, версия 0.9.7)
+- Этап 17: Единая БД `growvision.db` и меню управления БД, единый ВК-вход/регистрация с `bio-pass` и инвайтами, права ролей, блокировка офлайн-ESP, Live ONNX/HSV без `auto`, интервал эмуляции и мобильное бургер-меню (принят после ревью, слит в main, версия 0.9.8)
 
 ## История (последние 10 событий)
-- 2026-11-25: Добавлены модалка профиля, сессии разработчика, расширенная телеметрия Raspberry и CSV-экспорт замеров роста (63ab22b); ветка слита в main, версия 0.9.1 (тег v0.9.1), этап 11.2 закрыт (DONE)
 - 2026-11-26: Запущен этап 11.3 в ветке stage-11/camera-scan-and-light-override-hierarchy (coordinator2 + builder2)
 - 2026-11-26: Реализованы сканирование камер из Web UI, 3-позиционный общий свет/вспышка, плашки в карточке установки и приоритет съёмки (c5cdddd); ветка слита в main, версия 0.9.2 (тег v0.9.2), этап 11.3 закрыт (DONE)
 - 2026-11-26: Запущен этап 12 в ветке stage-12/rgb-hex-lighting-and-rainbow-test (coordinator2 + builder2)
@@ -78,3 +79,4 @@
 - 2026-11-26: Удалена логика кодов верификации Telegram, добавлены telegram-lookup и 1-шаговая регистрация/профиль с telegram_url (0bc43ac); ветка слита в main, версия 0.9.6 (тег v0.9.6), этап 15 закрыт (DONE)
 - 2026-11-26: Запущен этап 16 в ветке stage-16/installer-wizard (coordinator2 + builder2)
 - 2026-11-26: Реализован единый мастер установки (`install.sh` + `scripts/installer.py`), тесты, документация и нормализация `TELEGRAM_PROXY` (a330bcc, 8cd7228); ветка слита в main, версия 0.9.7 (тег v0.9.7), этап 16 закрыт (DONE)
+- 2026-11-30: Выполнен этап 17 (единая БД и управление БД, ВК-авторизация и `bio-pass`, права ролей, офлайн-ESP, Live ONNX/HSV, mock-интервал, мобильное меню; e54d502..a97555a); ветка слита в main, версия 0.9.8 (тег v0.9.8), этап 17 закрыт (DONE)
