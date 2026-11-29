@@ -13,6 +13,8 @@ def test_system_info_command(cli_runner, temp_session_file):
     assert "system status" in result.stdout
     assert "system schedule" in result.stdout
     assert "system debug" in result.stdout
+    assert "system weights" in result.stdout
+    assert "system reset-weights" in result.stdout
 
 
 def test_system_status_online(cli_runner, temp_session_file, mock_client_factory):
@@ -179,3 +181,144 @@ def test_system_delay_validation(cli_runner, temp_session_file):
     res_big = cli_runner.invoke(app, ["system", "delay", "31.0"])
     assert res_big.exit_code == 1
     assert "от 0.0 до 30.0" in res_big.output
+
+
+def test_system_weights_factory(cli_runner, temp_session_file, mock_client_factory):
+    """Команда system weights для заводских весов."""
+    defaults = {
+        "h_min": 35,
+        "h_max": 90,
+        "s_min": 40,
+        "v_min": 40,
+        "onnx_threshold": 0.5,
+        "min_area_factor": 0.001,
+        "merge_distance_px": 15,
+        "watershed_factor": 0.4,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/system/weights"
+        return httpx.Response(
+            200,
+            json={
+                "is_customized": False,
+                "correction_count": 0,
+                "weights": dict(defaults),
+                "defaults": dict(defaults),
+                "updated_at": None,
+                "history_count": 0,
+            },
+        )
+
+    mock_client_factory(handler)
+    res = cli_runner.invoke(app, ["system", "weights"])
+    assert res.exit_code == 0
+    assert "Заводские" in res.stdout
+    assert "0" in res.stdout
+    assert "h_min" in res.stdout
+    assert "watershed_factor" in res.stdout
+    assert "0.4" in res.stdout
+
+
+def test_system_weights_customized(cli_runner, temp_session_file, mock_client_factory):
+    """Команда system weights для дообученных весов с числом поправок."""
+    defaults = {
+        "h_min": 35,
+        "h_max": 90,
+        "s_min": 40,
+        "v_min": 40,
+        "onnx_threshold": 0.5,
+        "min_area_factor": 0.001,
+        "merge_distance_px": 15,
+        "watershed_factor": 0.4,
+    }
+    weights = dict(defaults)
+    weights["h_min"] = 31
+    weights["onnx_threshold"] = 0.62
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/system/weights"
+        return httpx.Response(
+            200,
+            json={
+                "is_customized": True,
+                "correction_count": 7,
+                "weights": weights,
+                "defaults": defaults,
+                "updated_at": "2026-11-29T20:15:00Z",
+                "history_count": 3,
+            },
+        )
+
+    mock_client_factory(handler)
+    res = cli_runner.invoke(app, ["system", "weights"])
+    assert res.exit_code == 0
+    assert "Дообучены" in res.stdout
+    assert "7" in res.stdout
+    assert "2026-11-29T20:15:00Z" in res.stdout
+    assert "31" in res.stdout
+    assert "0.62" in res.stdout
+    assert "изменено" in res.stdout
+
+
+def test_system_reset_weights_yes(cli_runner, temp_session_file, mock_client_factory):
+    """Команда system reset-weights --yes сбрасывает веса без интерактивного вопроса."""
+    called = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append((request.method, request.url.path))
+        assert request.method == "POST"
+        assert request.url.path == "/api/system/weights/reset"
+        return httpx.Response(
+            200,
+            json={
+                "status": "ok",
+                "is_customized": False,
+                "correction_count": 0,
+                "weights": {"h_min": 35},
+                "defaults": {"h_min": 35},
+            },
+        )
+
+    mock_client_factory(handler)
+    res = cli_runner.invoke(app, ["system", "reset-weights", "--yes"])
+    assert res.exit_code == 0
+    assert called == [("POST", "/api/system/weights/reset")]
+    assert "успешно сброшены к заводским значениям" in res.stdout
+
+
+def test_system_reset_weights_confirm_no(
+    cli_runner, temp_session_file, mock_client_factory
+):
+    """Отказ при подтверждении n не вызывает POST /api/system/weights/reset."""
+    called = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append((request.method, request.url.path))
+        return httpx.Response(200, json={"status": "ok"})
+
+    mock_client_factory(handler)
+    res = cli_runner.invoke(app, ["system", "reset-weights"], input="n\n")
+    assert res.exit_code == 0
+    assert called == []
+    assert "Действие отменено пользователем" in res.stdout
+
+
+def test_system_weights_forbidden(cli_runner, temp_session_file, mock_client_factory):
+    """Ошибка 403 для system weights и system reset-weights обрабатывается через APIClient."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"detail": "Недостаточно прав"})
+
+    mock_client_factory(handler)
+    res_get = cli_runner.invoke(app, ["system", "weights"])
+    assert res_get.exit_code == 1
+    assert "Недостаточно прав" in res_get.output
+    assert "Эта операция доступна только для роли Developer" in res_get.output
+
+    res_post = cli_runner.invoke(app, ["system", "reset-weights", "-y"])
+    assert res_post.exit_code == 1
+    assert "Недостаточно прав" in res_post.output
+    assert "Эта операция доступна только для роли Developer" in res_post.output

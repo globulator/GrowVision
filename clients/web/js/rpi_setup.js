@@ -2,7 +2,7 @@
 // Модуль помощника подключения Raspberry Pi (только для разработчика)
 
 import { api } from './api.js';
-import { Modal, showError, showToast } from './dialogs.js';
+import { Modal, showConfirm, showError, showToast } from './dialogs.js';
 import { pollingCoordinator } from './components/polling.js';
 
 const RPI_POLL_TASK_NAME = 'rpi-setup-status';
@@ -60,6 +60,11 @@ let mockIntervalInput = null;
 let mockIntervalSaveBtn = null;
 let mockIntervalDirty = false;
 
+let cvWeightsSection = null;
+let cvWeightsStatusEl = null;
+let resetWeightsBtn = null;
+let isResettingWeights = false;
+
 export function initRpiSetup() {
   btnRpiSetup = document.getElementById('btn-rpi-setup');
   rpiStatusDot = document.getElementById('rpi-status-dot');
@@ -98,6 +103,10 @@ export function initRpiSetup() {
   mockIntervalInput = document.getElementById('rpi-mock-interval-input');
   mockIntervalSaveBtn = document.getElementById('rpi-mock-interval-save-btn');
 
+  cvWeightsSection = document.getElementById('rpi-cv-weights-section');
+  cvWeightsStatusEl = document.getElementById('rpi-cv-weights-status');
+  resetWeightsBtn = document.getElementById('rpi-btn-reset-weights');
+
   getRpiModalCtrl().bind();
 
   if (btnRpiSetup) {
@@ -124,6 +133,10 @@ export function initRpiSetup() {
 
   if (mockIntervalForm) {
     mockIntervalForm.addEventListener('submit', handleMockIntervalSave);
+  }
+
+  if (resetWeightsBtn) {
+    resetWeightsBtn.addEventListener('click', handleResetCvWeights);
   }
 }
 
@@ -343,6 +356,66 @@ function applyStatusData(statusData) {
       rpiLivePing.textContent = 'Нет данных';
     }
   }
+
+  if (statusData && statusData.cv_weights_status) {
+    applyCvWeightsStatus(statusData.cv_weights_status);
+  }
+}
+
+function applyCvWeightsStatus(weightsStatus) {
+  if (cvWeightsSection) {
+    cvWeightsSection.classList.toggle('hidden', currentRole !== 'developer');
+  }
+  if (!cvWeightsStatusEl) return;
+  if (!weightsStatus || typeof weightsStatus !== 'object') {
+    cvWeightsStatusEl.textContent = 'Заводские (0 поправок)';
+    cvWeightsStatusEl.classList.remove('is-customized');
+    return;
+  }
+  const isCustomized = Boolean(weightsStatus.is_customized);
+  const count = Number(weightsStatus.correction_count || 0);
+  if (isCustomized) {
+    cvWeightsStatusEl.textContent = `Дообучены (поправок: ${count})`;
+    cvWeightsStatusEl.classList.add('is-customized');
+  } else {
+    cvWeightsStatusEl.textContent = `Заводские (${count} поправок)`;
+    cvWeightsStatusEl.classList.remove('is-customized');
+  }
+}
+
+async function refreshCvWeightsStatus() {
+  if (currentRole !== 'developer') return;
+  try {
+    const weightsData = await api.getCvWeights();
+    applyCvWeightsStatus(weightsData);
+  } catch (_) {
+    // Ошибку тихо игнорируем при открытии модалки, статус придёт из getSystemStatus
+  }
+}
+
+async function handleResetCvWeights() {
+  if (currentRole !== 'developer' || isResettingWeights) return;
+
+  const confirmed = await showConfirm(
+    'Сбросить калибровочные веса CV к заводским значениям? Накопленные ручные поправки будут обнулены.',
+    'Сброс весов модели CV',
+    'Сбросить',
+    'Отмена'
+  );
+  if (!confirmed) return;
+
+  isResettingWeights = true;
+  if (resetWeightsBtn) resetWeightsBtn.disabled = true;
+  try {
+    const res = await api.resetCvWeights();
+    applyCvWeightsStatus(res);
+    showToast('Веса модели CV сброшены к заводским');
+  } catch (err) {
+    showError(err.message || 'Не удалось сбросить веса модели CV', 'Сброс весов CV');
+  } finally {
+    isResettingWeights = false;
+    if (resetWeightsBtn) resetWeightsBtn.disabled = false;
+  }
 }
 
 export async function openRpiModal() {
@@ -373,7 +446,7 @@ export async function openRpiModal() {
   }
 
   // Обновление статуса сразу и запуск таймера автообновления раз в 3 сек через PollingCoordinator
-  await updateStatusSilent();
+  await Promise.all([updateStatusSilent(), refreshCvWeightsStatus()]);
   if (modalCtrl.isOpen()) {
     pollingCoordinator.register(RPI_POLL_TASK_NAME, updateStatusSilent, 3000, {
       pauseWhenModalOpen: false,
