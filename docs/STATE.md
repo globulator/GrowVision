@@ -4,11 +4,11 @@
 Обновляется после каждого события. История — не более 15 последних строк.
 
 ## Сейчас
-- Текущий этап: 17
-- Название этапа: Единая БД `growvision.db` и меню управления БД, единая ВК-авторизация Web UI с `bio-pass` и инвайтами, права ролей, блокировка офлайн-ESP, переключатель ONNX/HSV в Live, интервал эмуляции и мобильное бургер-меню
+- Текущий этап: 18
+- Название этапа: Светло-зелёная обводка контуров и разделение кустов (watershed), ручная переразметка снимков с перезаписью `ann_<id>.jpg` и обновлением графиков, адаптивные веса CV и их сброс в RPi/CLI
 - Режим: FAST (coordinator2 + параллельные builder2)
 - Статус: DONE
-- Итераций ревью: 1 из 3
+- Итераций ревью: 0 из 3
 - Ждём от пользователя: задачи следующего этапа
 
 ## Активные агенты
@@ -18,13 +18,13 @@
 | — | — | — | — | — |
 
 ## Коммиты текущего этапа
-- e54d502 feat(server): unify db, add maintenance, vk auth, biologist light roles and seg caps
-- 3a509ad feat(edge_agent): add seg capabilities, live seg sync and dynamic mock interval
-- a97555a feat(web): add unified vk auth, db modal, role checks, offline esp lock and mobile menu
-- Слияние stage-17/ui-vk-roles-db-and-mobile в main, версия 0.9.8 (тег v0.9.8)
+- d033bd4 feat(server): add adaptive CV weights, capture relabel endpoint and reset API
+- fb2db68 feat(edge_agent): add light-green contour outlines, watershed split and CV weights sync
+- 1cfb31c feat(web,cli): add gallery relabel UI, RPi/CLI weights controls and stage-18 e2e tests
+- Слияние stage-18/cv-relabel-contours-and-calibration в main, версия 0.9.9 (тег v0.9.9)
 
 ## Последний вердикт ревью
-- Вердикт: PASS (по этапу 17, итераций ревью: 1/3)
+- Вердикт: PASS (по этапу 18, итераций ревью: 0/3)
 - Открытые дефекты: —
 
 ## Закрытые этапы
@@ -68,9 +68,9 @@
 - Этап 15: Полное удаление кодов подтверждения Telegram, автономная регистрация/профиль в Web UI в 1 шаг с telegram-lookup и ссылками telegram_url (принят после ревью, слит в main, версия 0.9.6)
 - Этап 16: Единый интерактивный мастер установки (`install.sh` + `scripts/installer.py`), 6 профилей, топологии A/B/C, автодетект железа/NetBird, systemd-юниты и нормализация `TELEGRAM_PROXY` (принят после ревью, слит в main, версия 0.9.7)
 - Этап 17: Единая БД `growvision.db` и меню управления БД, единый ВК-вход/регистрация с `bio-pass` и инвайтами, права ролей, блокировка офлайн-ESP, Live ONNX/HSV без `auto`, интервал эмуляции и мобильное бургер-меню (принят после ревью, слит в main, версия 0.9.8)
+- Этап 18: Светло-зелёная обводка границ кустов и watershed-разделение, ручная переразметка кадров с перезаписью `ann_<id>.jpg` и пересчётом графиков, персистентная калибровка весов CV и сброс к заводским в RPi/CLI (принят после ревью, слит в main, версия 0.9.9)
 
 ## История (последние 10 событий)
-- 2026-11-26: Запущен этап 11.3 в ветке stage-11/camera-scan-and-light-override-hierarchy (coordinator2 + builder2)
 - 2026-11-26: Реализованы сканирование камер из Web UI, 3-позиционный общий свет/вспышка, плашки в карточке установки и приоритет съёмки (c5cdddd); ветка слита в main, версия 0.9.2 (тег v0.9.2), этап 11.3 закрыт (DONE)
 - 2026-11-26: Запущен этап 12 в ветке stage-12/rgb-hex-lighting-and-rainbow-test (coordinator2 + builder2)
 - 2026-11-26: Добавлены RGB-ленты (3 пина), память HEX (#RRGGBB), PWM-драйвер с радугой RELAY_TEST и #FFFFFF при съёмке, Web/Bot/CLI UI (4993b9b); ветка слита в main, версия 0.9.3 (тег v0.9.3), этап 12 закрыт (DONE)
@@ -80,3 +80,4 @@
 - 2026-11-26: Запущен этап 16 в ветке stage-16/installer-wizard (coordinator2 + builder2)
 - 2026-11-26: Реализован единый мастер установки (`install.sh` + `scripts/installer.py`), тесты, документация и нормализация `TELEGRAM_PROXY` (a330bcc, 8cd7228); ветка слита в main, версия 0.9.7 (тег v0.9.7), этап 16 закрыт (DONE)
 - 2026-11-30: Выполнен этап 17 (единая БД и управление БД, ВК-авторизация и `bio-pass`, права ролей, офлайн-ESP, Live ONNX/HSV, mock-интервал, мобильное меню; e54d502..a97555a); ветка слита в main, версия 0.9.8 (тег v0.9.8), этап 17 закрыт (DONE)
+- 2026-11-30: Выполнен этап 18 (обводка контуров кустов, watershed, ручная переразметка в галерее, адаптивные веса CV и сброс в RPi/CLI; d033bd4..1cfb31c); ветка слита в main, версия 0.9.9 (тег v0.9.9), этап 18 закрыт (DONE)
