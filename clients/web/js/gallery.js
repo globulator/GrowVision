@@ -19,6 +19,11 @@ let selectedCameraIndex = 0; // индекс в availableCameras
 let currentLayer = 'raw'; // 'raw' или 'ann'
 let isChartOpen = false;
 let chartMode = 'cm2'; // 'cm2' | 'px'
+let isRelabelOpen = false;
+let isRelabelSubmitting = false;
+let relabelAreaDir = null; // 'smaller' | 'larger' | null
+let lastRenderedRelabelFrameKey = null;
+let onGalleryChangedCallback = null;
 
 // Кеш загруженных изображений для текущей выборки
 let loadedImages = []; // Array of Image objects
@@ -65,6 +70,11 @@ function resetGalleryModalState() {
   isChartOpen = false;
   chartMode = 'cm2';
   updateChartPanelUi();
+  isRelabelOpen = false;
+  isRelabelSubmitting = false;
+  lastRenderedRelabelFrameKey = null;
+  resetRelabelFormState();
+  updateRelabelUi();
   currentUnit = null;
 }
 
@@ -79,8 +89,24 @@ function getGalleryModalCtrl() {
   return galleryModalCtrl;
 }
 
+export function setGalleryChangedHandler(fn) {
+  onGalleryChangedCallback = fn;
+}
+
 export function setGalleryRole(role) {
   currentRole = role;
+  updateLayerVisibility();
+  const modal = document.getElementById('modal-gallery');
+  if (
+    role !== 'biologist' &&
+    role !== 'developer' &&
+    modal &&
+    !modal.classList.contains('hidden') &&
+    currentUnit
+  ) {
+    loadCameraFrames();
+  }
+  updateRelabelUi();
 }
 
 export async function openGalleryModal(unit) {
@@ -90,12 +116,16 @@ export async function openGalleryModal(unit) {
   playbackSessionId++;
   isChartOpen = false;
   chartMode = 'cm2';
+  isRelabelOpen = false;
+  isRelabelSubmitting = false;
+  lastRenderedRelabelFrameKey = null;
   galleryCacheBuster = Date.now();
   clearTimeout(playTimer);
   clearInterval(playTimer);
   playTimer = null;
   cancelActivePreloads();
   updateChartPanelUi();
+  resetRelabelFormState();
 
   const modalCtrl = getGalleryModalCtrl();
   const modal = modalCtrl.getElement();
@@ -106,11 +136,9 @@ export async function openGalleryModal(unit) {
     titleEl.textContent = `Галерея: ${unit.name}`;
   }
 
-  // Слой «Разметка» доступен только для разработчика
-  const layerContainer = document.getElementById('gallery-layer-container');
-  if (layerContainer) {
-    layerContainer.classList.toggle('hidden', currentRole !== 'developer');
-  }
+  // Слой «Разметка» доступен биологу и разработчику (скрыт только для гостя)
+  updateLayerVisibility();
+  updateRelabelUi();
 
   modalCtrl.open();
 
@@ -132,6 +160,7 @@ export async function openGalleryModal(unit) {
       const metaBox = document.getElementById('gallery-meta');
       if (metaBox) metaBox.textContent = 'Кадры отсутствуют';
       updateFpsAndWarnings(0);
+      updateRelabelUi();
       return;
     }
 
@@ -150,6 +179,7 @@ export async function openGalleryModal(unit) {
     const metaBox = document.getElementById('gallery-meta');
     if (metaBox) metaBox.textContent = 'Связь с сервером временно оборвалась';
     updateFpsAndWarnings(0);
+    updateRelabelUi();
   }
 }
 
@@ -328,6 +358,7 @@ async function loadCameraFrames() {
   preloadFrameWindow(0, PRELOAD_WINDOW_AHEAD);
   await renderCurrentFrame();
   updatePlaybackUi();
+  updateRelabelUi();
 }
 
 function showLoadingPlaceholder() {
@@ -522,6 +553,7 @@ async function renderCurrentFrame() {
   }
 
   updatePlaybackUi();
+  syncRelabelOnFrameChange();
   preloadFrameWindow(frameIdx, PRELOAD_WINDOW_AHEAD);
 
   const reqId = ++renderRequestId;
@@ -562,8 +594,9 @@ function setControlsDisabled(disabled) {
   const durInput = document.getElementById('gallery-duration-input');
   const downloadBtn = document.getElementById('gallery-btn-download');
   const chartBtn = document.getElementById('gallery-btn-chart');
+  const relabelBtn = document.getElementById('gallery-btn-relabel');
 
-  const btns = [btnFirst, btnPrev, btnPlay, btnNext, btnLast, slider, durInput, downloadBtn, chartBtn];
+  const btns = [btnFirst, btnPrev, btnPlay, btnNext, btnLast, slider, durInput, downloadBtn, chartBtn, relabelBtn];
   btns.forEach((b) => {
     if (b) b.disabled = disabled;
   });
@@ -1110,6 +1143,288 @@ function renderGrowthChart() {
   });
 }
 
+function syncLayerButtonsUi() {
+  const layerRaw = document.getElementById('gallery-layer-raw');
+  const layerAnn = document.getElementById('gallery-layer-ann');
+  if (layerRaw) layerRaw.classList.toggle('active', currentLayer === 'raw');
+  if (layerAnn) layerAnn.classList.toggle('active', currentLayer === 'ann');
+}
+
+function updateLayerVisibility() {
+  const layerContainer = document.getElementById('gallery-layer-container');
+  const canSeeAnn = currentRole === 'biologist' || currentRole === 'developer';
+  if (layerContainer) {
+    layerContainer.classList.toggle('hidden', !canSeeAnn);
+  }
+  if (!canSeeAnn) {
+    currentLayer = 'raw';
+  }
+  syncLayerButtonsUi();
+}
+
+function getCurrentFrame() {
+  if (!Array.isArray(currentCameraFrames) || currentCameraFrames.length === 0) {
+    return null;
+  }
+  return currentCameraFrames[currentFrameIndex] || null;
+}
+
+function getRelabelFrameKey(frame) {
+  if (!frame) return null;
+  return `${frame.capture_id ?? frame.id ?? currentFrameIndex}:${frame.captured_at ?? ''}`;
+}
+
+function setRelabelError(message) {
+  const errEl = document.getElementById('gallery-relabel-error');
+  if (!errEl) return;
+  if (message) {
+    errEl.textContent = message;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+function syncRelabelFormFromCurrentFrame() {
+  const frame = getCurrentFrame();
+  const countToggle = document.getElementById('relabel-count-toggle');
+  const countInput = document.getElementById('relabel-count-input');
+  const currentAreaEl = document.getElementById('relabel-current-area');
+
+  if (countInput && (!countToggle || !countToggle.checked)) {
+    const countVal = frame && frame.plants_count !== null && frame.plants_count !== undefined
+      ? Number(frame.plants_count)
+      : 0;
+    countInput.value = String(Number.isFinite(countVal) && countVal >= 0 ? countVal : 0);
+  }
+
+  if (currentAreaEl) {
+    currentAreaEl.textContent = (frame && frame.area_display) || '—';
+  }
+}
+
+function syncRelabelRowControlsState() {
+  const countToggle = document.getElementById('relabel-count-toggle');
+  const countInput = document.getElementById('relabel-count-input');
+  const countDec = document.getElementById('relabel-count-dec');
+  const countInc = document.getElementById('relabel-count-inc');
+  const areaToggle = document.getElementById('relabel-area-toggle');
+  const areaDirBtns = document.querySelectorAll('#relabel-area-dir-control .seg-btn');
+  const areaValueInput = document.getElementById('relabel-area-value-input');
+  const applyBtn = document.getElementById('gallery-relabel-apply-btn');
+
+  const countChecked = Boolean(countToggle && countToggle.checked);
+  const areaChecked = Boolean(areaToggle && areaToggle.checked);
+  const countEnabled = countChecked && !isRelabelSubmitting;
+  const areaEnabled = areaChecked && !isRelabelSubmitting;
+
+  if (countToggle) countToggle.disabled = isRelabelSubmitting;
+  if (areaToggle) areaToggle.disabled = isRelabelSubmitting;
+  if (countInput) countInput.disabled = !countEnabled;
+  if (countDec) countDec.disabled = !countEnabled;
+  if (countInc) countInc.disabled = !countEnabled;
+
+  areaDirBtns.forEach((btn) => {
+    btn.disabled = !areaEnabled;
+    btn.classList.toggle('active', Boolean(relabelAreaDir && btn.dataset.dir === relabelAreaDir));
+  });
+  if (areaValueInput) areaValueInput.disabled = !areaEnabled;
+
+  if (applyBtn) {
+    applyBtn.disabled = isRelabelSubmitting || (!countChecked && !areaChecked);
+    applyBtn.textContent = isRelabelSubmitting ? 'Применяется...' : 'Применить';
+  }
+}
+
+function resetRelabelFormState() {
+  const countToggle = document.getElementById('relabel-count-toggle');
+  const areaToggle = document.getElementById('relabel-area-toggle');
+  const areaValueInput = document.getElementById('relabel-area-value-input');
+
+  if (countToggle) countToggle.checked = false;
+  if (areaToggle) areaToggle.checked = false;
+  relabelAreaDir = null;
+  if (areaValueInput) areaValueInput.value = '';
+  setRelabelError('');
+  syncRelabelFormFromCurrentFrame();
+  syncRelabelRowControlsState();
+}
+
+function syncRelabelOnFrameChange() {
+  const frame = getCurrentFrame();
+  const nextKey = getRelabelFrameKey(frame);
+  if (nextKey !== lastRenderedRelabelFrameKey) {
+    lastRenderedRelabelFrameKey = nextKey;
+    resetRelabelFormState();
+  } else {
+    syncRelabelFormFromCurrentFrame();
+    syncRelabelRowControlsState();
+  }
+}
+
+function updateRelabelUi() {
+  const btn = document.getElementById('gallery-btn-relabel');
+  const panel = document.getElementById('gallery-relabel-panel');
+  const canRelabel =
+    (currentRole === 'biologist' || currentRole === 'developer') &&
+    currentLayer === 'ann' &&
+    currentCameraFrames.length > 0 &&
+    loadedImages.length > 0;
+
+  if (!canRelabel) {
+    isRelabelOpen = false;
+  }
+
+  if (btn) {
+    btn.classList.toggle('hidden', !canRelabel);
+    btn.classList.toggle('active', canRelabel && isRelabelOpen);
+  }
+  if (panel) {
+    panel.classList.toggle('hidden', !(canRelabel && isRelabelOpen));
+  }
+
+  syncRelabelFormFromCurrentFrame();
+  syncRelabelRowControlsState();
+}
+
+function applyRelabeledFields(targetFrame, res) {
+  if (!targetFrame || !res) return;
+  const fields = [
+    'plants_count',
+    'area_display',
+    'total_area_px',
+    'avg_area_px',
+    'total_area_cm2',
+    'avg_area_cm2',
+    'annotated_url',
+  ];
+  fields.forEach((field) => {
+    if (res[field] !== undefined) {
+      targetFrame[field] = res[field];
+    }
+  });
+}
+
+async function handleRelabelApply() {
+  if (isRelabelSubmitting) return;
+  if (currentRole !== 'biologist' && currentRole !== 'developer') return;
+  if (currentLayer !== 'ann') return;
+
+  const frameIdx = currentFrameIndex;
+  const frame = currentCameraFrames[frameIdx];
+  const img = loadedImages[frameIdx];
+  if (!frame) return;
+
+  const captureId = frame.capture_id ?? frame.id;
+  if (!captureId) {
+    setRelabelError('Не найден идентификатор кадра для переразметки');
+    return;
+  }
+
+  const countToggle = document.getElementById('relabel-count-toggle');
+  const countInput = document.getElementById('relabel-count-input');
+  const areaToggle = document.getElementById('relabel-area-toggle');
+  const areaValueInput = document.getElementById('relabel-area-value-input');
+
+  const useCount = Boolean(countToggle && countToggle.checked);
+  const useArea = Boolean(areaToggle && areaToggle.checked);
+  if (!useCount && !useArea) {
+    setRelabelError('Включите хотя бы один параметр корректировки');
+    return;
+  }
+
+  const payload = {};
+  if (useCount) {
+    const rawCount = countInput ? countInput.value.trim() : '';
+    const parsedCount = Number(rawCount);
+    if (rawCount === '' || !Number.isInteger(parsedCount) || parsedCount < 0) {
+      setRelabelError('Количество кустов должно быть целым числом от 0');
+      return;
+    }
+    payload.plant_count = parsedCount;
+  }
+
+  if (useArea) {
+    const rawAreaVal = areaValueInput ? areaValueInput.value.trim() : '';
+    let parsedAreaVal = null;
+    if (rawAreaVal !== '') {
+      parsedAreaVal = Number(rawAreaVal);
+      if (!Number.isFinite(parsedAreaVal) || parsedAreaVal <= 0) {
+        setRelabelError('Точное значение площади должно быть больше 0');
+        return;
+      }
+      payload.area_value = parsedAreaVal;
+    }
+    if (relabelAreaDir === 'smaller' || relabelAreaDir === 'larger') {
+      payload.area_direction = relabelAreaDir;
+    }
+    if (payload.area_direction === undefined && payload.area_value === undefined) {
+      setRelabelError('Выберите «Меньше» / «Больше» или укажите точное значение площади');
+      return;
+    }
+  }
+
+  setRelabelError('');
+  isRelabelSubmitting = true;
+  syncRelabelRowControlsState();
+
+  try {
+    const res = await api.relabelCapture(captureId, payload);
+
+    applyRelabeledFields(frame, res);
+    allRawFrames.forEach((rawFrame) => {
+      if ((rawFrame.capture_id ?? rawFrame.id) === captureId) {
+        applyRelabeledFields(rawFrame, res);
+      }
+    });
+
+    galleryCacheBuster = Date.now();
+    const updatedAnnUrl =
+      res?.annotated_url || frame.annotated_url || frame.annotated_image_url || '';
+    const sep = updatedAnnUrl.includes('?') ? '&' : '?';
+    const bustedAnnUrl = updatedAnnUrl ? `${updatedAnnUrl}${sep}t=${galleryCacheBuster}` : '';
+
+    if (img) {
+      if (img.src) {
+        decodedFrameSrcs.delete(img.src);
+      }
+      delete img.dataset.broken;
+      img.dataset.areaDisplay = frame.area_display || '—';
+      if (bustedAnnUrl) {
+        img.src = bustedAnnUrl;
+      }
+    }
+
+    await renderCurrentFrame();
+    if (isChartOpen) {
+      renderGrowthChart();
+    }
+    resetRelabelFormState();
+    updateRelabelUi();
+
+    if (typeof onGalleryChangedCallback === 'function') {
+      Promise.resolve(onGalleryChangedCallback()).catch(() => {});
+    }
+
+    const countText = res?.plants_count ?? frame.plants_count ?? 0;
+    const areaText = res?.area_display || frame.area_display || '—';
+    const corrCount = res?.cv_weights_status?.correction_count;
+    const weightsHint =
+      typeof corrCount === 'number'
+        ? ` · веса CV скорректированы (поправок: ${corrCount})`
+        : ' · веса CV скорректированы';
+    showToast(`Переразметка применена: кустов ${countText}, площадь ${areaText}${weightsHint}`);
+  } catch (err) {
+    const msg = err?.message || 'Не удалось переразметить кадр';
+    setRelabelError(msg);
+    showError(msg, 'Переразметка кадра');
+  } finally {
+    isRelabelSubmitting = false;
+    syncRelabelRowControlsState();
+  }
+}
+
 // Инициализация событий галереи
 export function initGallery() {
   const modalCtrl = getGalleryModalCtrl();
@@ -1152,26 +1467,109 @@ export function initGallery() {
     });
   }
 
-  // Переключатель слоя (только для разработчика)
+  // Переключатель слоя (для биолога и разработчика)
   const layerRaw = document.getElementById('gallery-layer-raw');
   const layerAnn = document.getElementById('gallery-layer-ann');
   if (layerRaw && layerAnn) {
     layerRaw.addEventListener('click', () => {
       if (currentLayer !== 'raw') {
         currentLayer = 'raw';
-        layerRaw.classList.add('active');
-        layerAnn.classList.remove('active');
+        isRelabelOpen = false;
+        syncLayerButtonsUi();
+        updateRelabelUi();
         loadCameraFrames();
       }
     });
     layerAnn.addEventListener('click', () => {
+      if (currentRole !== 'biologist' && currentRole !== 'developer') return;
       if (currentLayer !== 'ann') {
         currentLayer = 'ann';
-        layerAnn.classList.add('active');
-        layerRaw.classList.remove('active');
+        syncLayerButtonsUi();
+        updateRelabelUi();
         loadCameraFrames();
       }
     });
+  }
+
+  // Кнопка и панель «Переразметить»
+  const relabelBtn = document.getElementById('gallery-btn-relabel');
+  if (relabelBtn) {
+    relabelBtn.addEventListener('click', () => {
+      if (currentRole !== 'biologist' && currentRole !== 'developer') return;
+      if (currentLayer !== 'ann' || currentCameraFrames.length === 0) return;
+      pausePlayback();
+      isRelabelOpen = !isRelabelOpen;
+      if (isRelabelOpen) {
+        syncRelabelFormFromCurrentFrame();
+      }
+      updateRelabelUi();
+    });
+  }
+
+  const countToggle = document.getElementById('relabel-count-toggle');
+  const countInput = document.getElementById('relabel-count-input');
+  const countDec = document.getElementById('relabel-count-dec');
+  const countInc = document.getElementById('relabel-count-inc');
+  const areaToggle = document.getElementById('relabel-area-toggle');
+  const areaDirControl = document.getElementById('relabel-area-dir-control');
+  const areaValueInput = document.getElementById('relabel-area-value-input');
+  const relabelApplyBtn = document.getElementById('gallery-relabel-apply-btn');
+
+  if (countToggle) {
+    countToggle.addEventListener('change', () => {
+      setRelabelError('');
+      syncRelabelRowControlsState();
+    });
+  }
+
+  if (countDec && countInput) {
+    countDec.addEventListener('click', () => {
+      const cur = parseInt(countInput.value, 10);
+      const next = Number.isFinite(cur) ? Math.max(0, cur - 1) : 0;
+      countInput.value = String(next);
+      setRelabelError('');
+    });
+  }
+
+  if (countInc && countInput) {
+    countInc.addEventListener('click', () => {
+      const cur = parseInt(countInput.value, 10);
+      const next = Number.isFinite(cur) ? Math.max(0, cur + 1) : 1;
+      countInput.value = String(next);
+      setRelabelError('');
+    });
+  }
+
+  if (countInput) {
+    countInput.addEventListener('input', () => setRelabelError(''));
+  }
+
+  if (areaToggle) {
+    areaToggle.addEventListener('change', () => {
+      setRelabelError('');
+      syncRelabelRowControlsState();
+    });
+  }
+
+  if (areaDirControl) {
+    areaDirControl.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!areaToggle || !areaToggle.checked || isRelabelSubmitting) return;
+        const dir = btn.dataset.dir;
+        if (dir !== 'smaller' && dir !== 'larger') return;
+        relabelAreaDir = relabelAreaDir === dir ? null : dir;
+        setRelabelError('');
+        syncRelabelRowControlsState();
+      });
+    });
+  }
+
+  if (areaValueInput) {
+    areaValueInput.addEventListener('input', () => setRelabelError(''));
+  }
+
+  if (relabelApplyBtn) {
+    relabelApplyBtn.addEventListener('click', handleRelabelApply);
   }
 
   // Кнопка скачать

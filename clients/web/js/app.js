@@ -23,6 +23,7 @@ import {
   closeGalleryModal,
   initGallery,
   openGalleryModal,
+  setGalleryChangedHandler,
   setGalleryRole,
 } from './gallery.js';
 import {
@@ -359,6 +360,9 @@ async function bootstrap() {
   initUnits();
   initUnitEditor();
   initGallery();
+  setGalleryChangedHandler(async () => {
+    await loadAndRenderUnits({ bustCache: true });
+  });
   initTestSnap();
   initRpiSetup();
   initDbMaintenance();

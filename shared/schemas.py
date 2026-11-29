@@ -34,6 +34,8 @@ class HeartbeatSoftware(BaseModel):
     )
     onnx_available: bool = False
     onnx_unavailable_reason: str | None = None
+    cv_weights_customized: bool = False
+    cv_correction_count: int = 0
 
 
 class HeartbeatHardware(BaseModel):
@@ -123,6 +125,7 @@ class HeartbeatResponse(BaseModel):
     mock_capture_interval_sec: int = Field(default=10, ge=1)
     global_light_mode: Literal["on", "default", "off"] = "default"
     global_flash_mode: Literal["on", "default", "off"] = "default"
+    cv_weights: dict[str, Any] | None = None
 
 
 class CommandInstallation(BaseModel):

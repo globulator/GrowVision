@@ -253,13 +253,25 @@ export const api = {
   // Версия системы
   getVersion: () => request('/api/version'),
 
-  // Системный статус и обслуживание БД (для разработчика)
+  // Системный статус, обслуживание БД и калибровка весов CV (для разработчика)
   getSystemStatus: () => request('/api/system/status'),
+  getCvWeights: () => request('/api/system/weights'),
+  resetCvWeights: () =>
+    request('/api/system/weights/reset', {
+      method: 'POST',
+    }),
   getDbStatus: () => request('/api/system/db/status'),
   runDbMaintenance: (action) =>
     request('/api/system/db/maintenance', {
       method: 'POST',
       body: JSON.stringify({ action, confirm: true }),
+    }),
+
+  // Ручная переразметка кадра (биолог / разработчик)
+  relabelCapture: (captureId, payload) =>
+    request(`/api/captures/${Number(captureId)}/relabel`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
     }),
 
   // Помощник настройки Edge-агента (Raspberry Pi)

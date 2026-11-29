@@ -17,6 +17,7 @@ from server.api.deps import (
     require_role,
 )
 from server.core.bot_info import get_telegram_bot_username
+from server.core.cv_calibration_service import get_cv_weights_status, reset_cv_weights
 from server.core.db_maintenance import (
     MaintenanceAction,
     get_db_status_payload,
@@ -211,6 +212,7 @@ def get_system_status(
         "cameras_summary": cameras_summary,
         "settings": settings_dict,
         "rpi_telemetry": rpi_telemetry,
+        "cv_weights_status": get_cv_weights_status(db),
     }
 
 
@@ -383,3 +385,23 @@ def post_system_db_maintenance(
         action=body.action,
         current_user_id=current_user.id,
     )
+
+
+@router.get("/api/system/weights", response_model=dict[str, Any])
+@router.get("/api/system/cv-weights", response_model=dict[str, Any])
+def get_system_cv_weights(
+    current_user: Annotated[User, Depends(require_role("developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """GET /api/system/weights (Developer): статус и веса калибровки CV."""
+    return get_cv_weights_status(db)
+
+
+@router.post("/api/system/weights/reset", response_model=dict[str, Any])
+@router.post("/api/system/cv-weights/reset", response_model=dict[str, Any])
+def post_system_cv_weights_reset(
+    current_user: Annotated[User, Depends(require_role("developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """POST /api/system/weights/reset (Developer): сброс весов CV к заводским."""
+    return reset_cv_weights(db)

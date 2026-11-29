@@ -3,10 +3,21 @@ from rich.panel import Panel
 
 from clients.cli.client import APIClient
 from clients.cli.commands.light import _parse_state
-from clients.cli.formatting import console, err_console
+from clients.cli.formatting import console, err_console, format_table
 
 system_app = typer.Typer(
     name="system", help="Состояние RPi и системные настройки", no_args_is_help=True
+)
+
+_WEIGHT_PARAMS: tuple[tuple[str, str], ...] = (
+    ("h_min", "Hue минимум (HSV)"),
+    ("h_max", "Hue максимум (HSV)"),
+    ("s_min", "Saturation минимум (HSV)"),
+    ("v_min", "Value минимум (HSV)"),
+    ("onnx_threshold", "Порог ONNX"),
+    ("min_area_factor", "Мин. доля площади"),
+    ("merge_distance_px", "Дистанция слияния (px)"),
+    ("watershed_factor", "Коэффициент Watershed"),
 )
 
 
@@ -15,21 +26,25 @@ def system_info() -> None:
     """Справка по разделу system."""
     info_text = """[bold cyan]Раздел system — Состояние RPi и глобальные настройки[/bold cyan]
 
-[bold]Назначение:[/bold] Мониторинг телеметрии Raspberry Pi 5, настройка расписания и режима отладки.
+[bold]Назначение:[/bold] Мониторинг телеметрии Raspberry Pi 5, настройка расписания, режима отладки и весов CV.
 [bold]Минимальная роль:[/bold] Developer (для всех команд раздела).
 
 [bold]Список подкоманд:[/bold]
   [green]system info[/green]              - Показать эту справку
   [green]system status[/green]            - Сводка по серверу и телеметрия Raspberry Pi
-  [green]system schedule <hours>[/green]   - Изменить интервал плановой автосъёмки (в часах)
-  [green]system delay <seconds>[/green]    - Настроить глобальную задержку съёмки (0.0..30.0 с)
-  [green]system debug <on|off>[/green]     - Включить или выключить режим отладки
+  [green]system schedule <hours>[/green]  - Изменить интервал плановой автосъёмки (в часах)
+  [green]system delay <seconds>[/green]   - Настроить глобальную задержку съёмки (0.0..30.0 с)
+  [green]system debug <on|off>[/green]    - Включить или выключить режим отладки
+  [green]system weights[/green]           - Состояние и текущие веса CV-пайплайна
+  [green]system reset-weights[/green]     - Сбросить веса CV к заводским значениям
 
 [bold]Примеры:[/bold]
   system status
   system schedule 2
   system delay 1.5
   system debug on
+  system weights
+  system reset-weights --yes
 """
     console.print(info_text)
 
@@ -254,3 +269,89 @@ def system_debug(
 
     status_str = "включен" if bool_state else "выключен"
     console.print(f"[green]Режим отладки успешно {status_str}.[/green]")
+
+
+@system_app.command(name="weights")
+def system_weights() -> None:
+    """Состояние и параметры весов CV-пайплайна (Developer)."""
+    client = APIClient()
+    resp = client.request(
+        method="GET",
+        url="/api/system/weights",
+        context="system weights",
+    )
+    if not isinstance(resp, dict):
+        return
+
+    is_customized = bool(resp.get("is_customized"))
+    state_str = (
+        "[yellow]Дообучены[/yellow]" if is_customized else "[green]Заводские[/green]"
+    )
+    correction_count = resp.get("correction_count", 0)
+    updated_at = resp.get("updated_at") or "—"
+    history_count = resp.get("history_count")
+
+    summary_lines = [
+        f"[bold]Состояние:[/bold] {state_str}",
+        f"[bold]Применено поправок:[/bold] {correction_count}",
+        f"[bold]Время обновления:[/bold] {updated_at}",
+    ]
+    if history_count is not None:
+        summary_lines.append(f"[bold]Записей в истории:[/bold] {history_count}")
+
+    console.print(
+        Panel("\n".join(summary_lines), title="Веса CV-пайплайна", expand=False)
+    )
+
+    weights = resp.get("weights") or {}
+    defaults = resp.get("defaults") or {}
+    rows: list[list[object]] = []
+    for key, label in _WEIGHT_PARAMS:
+        cur_val = weights.get(key)
+        def_val = defaults.get(key)
+        changed = (
+            "[yellow]изменено[/yellow]"
+            if cur_val is not None and def_val is not None and cur_val != def_val
+            else "[dim]заводское[/dim]"
+        )
+        rows.append([key, label, cur_val, def_val, changed])
+
+    table = format_table(
+        "Параметры CV-пайплайна",
+        [
+            ("Параметр", "left"),
+            ("Описание", "left"),
+            ("Текущее", "right"),
+            ("Заводское", "right"),
+            ("Статус", "left"),
+        ],
+        rows,
+    )
+    console.print(table)
+
+
+@system_app.command(name="reset-weights")
+def system_reset_weights(
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Подтвердить сброс весов без вопроса"
+    ),
+) -> None:
+    """Сброс весов CV-пайплайна к заводским значениям (Developer)."""
+    if not yes:
+        confirm = typer.confirm(
+            "Сбросить дообученные веса CV-пайплайна к заводским значениям?"
+        )
+        if not confirm:
+            console.print("[yellow]Действие отменено пользователем.[/yellow]")
+            return
+
+    client = APIClient()
+    resp = client.request(
+        method="POST",
+        url="/api/system/weights/reset",
+        context="system reset-weights",
+    )
+    if isinstance(resp, dict):
+        console.print(
+            "[green]Веса CV-пайплайна успешно сброшены к заводским значениям.[/green]"
+        )

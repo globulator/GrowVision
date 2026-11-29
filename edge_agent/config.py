@@ -11,6 +11,7 @@ DEFAULT_ENV_FILE = REPO_ROOT / "edge_agent" / ".env"
 DEFAULT_OFFLINE_QUEUE_DIR = REPO_ROOT / "edge_agent" / "offline_queue"
 DEFAULT_MODELS_DIR = REPO_ROOT / "edge_agent" / "models"
 DEFAULT_MODEL_PATH = DEFAULT_MODELS_DIR / "plant_seg.onnx"
+DEFAULT_CV_WEIGHTS_PATH = REPO_ROOT / "edge_agent" / "vision" / "cv_weights.json"
 DEFAULT_V4L_BY_ID_DIR = Path("/dev/v4l/by-id")
 DEFAULT_SYS_DIR = Path("/sys")
 
@@ -61,6 +62,7 @@ class EdgeConfig(BaseModel):
     command_poll_interval_sec: float = Field(default=0.5, gt=0)
     offline_queue_dir: Path = Field(default=DEFAULT_OFFLINE_QUEUE_DIR)
     model_path: Path = Field(default=DEFAULT_MODEL_PATH)
+    cv_weights_path: Path = Field(default=DEFAULT_CV_WEIGHTS_PATH)
     capture_interval_hours: int = Field(default=1, gt=0)
     test_capture_interval_sec: int | None = Field(default=None)
     mock_overlay_aruco: bool = Field(default=True)
@@ -179,6 +181,13 @@ def load_config(env_path: Path | str | None = None) -> EdgeConfig:
         model_name = get_val("MODEL_NAME", "plant_seg.onnx") or "plant_seg.onnx"
         model_path = models_dir / model_name
 
+    cv_weights_path_raw = get_val("CV_WEIGHTS_PATH")
+    cv_weights_path = (
+        resolve_path(cv_weights_path_raw)
+        if cv_weights_path_raw
+        else DEFAULT_CV_WEIGHTS_PATH
+    )
+
     try:
         capture_interval_hours = int(get_val("CAPTURE_INTERVAL_HOURS", "1") or 1)
     except ValueError:
@@ -248,6 +257,7 @@ def load_config(env_path: Path | str | None = None) -> EdgeConfig:
         command_poll_interval_sec=command_poll_interval,
         offline_queue_dir=queue_dir,
         model_path=model_path,
+        cv_weights_path=cv_weights_path,
         capture_interval_hours=capture_interval_hours,
         test_capture_interval_sec=test_capture_interval_sec,
         mock_overlay_aruco=mock_overlay_aruco,

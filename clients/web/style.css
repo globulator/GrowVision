@@ -3564,6 +3564,147 @@ button {
   flex: 1;
 }
 
+/* Калибровка весов CV в модалке Raspberry Pi */
+.rpi-cv-weights-section {
+  margin: 14px 0 18px 0;
+  padding: 14px;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+}
+
+.rpi-cv-weights-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rpi-cv-weights-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rpi-cv-weights-status {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.rpi-cv-weights-status.is-customized {
+  color: #34d399;
+}
+
+/* Карточка ручной переразметки кадра в галерее */
+.btn-relabel.active {
+  border-color: var(--primary-accent);
+  color: var(--primary-accent);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.gallery-relabel-panel {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.relabel-panel-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.relabel-panel-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.relabel-panel-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.relabel-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.relabel-row {
+  display: grid;
+  grid-template-columns: auto minmax(145px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.relabel-row-label {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.relabel-row-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.relabel-step-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  font-weight: 600;
+}
+
+.relabel-count-input {
+  width: 72px;
+  min-height: 36px;
+  text-align: center;
+  padding: 0 8px;
+}
+
+.relabel-current-area {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.relabel-area-dir-control .seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.relabel-area-value-input {
+  width: 120px;
+  min-height: 36px;
+  padding: 0 10px;
+}
+
+.relabel-panel-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .db-header-actions {
   display: flex;
   align-items: center;
@@ -3783,5 +3924,17 @@ button {
   .gallery-extra-controls {
     width: 100%;
     justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .relabel-row {
+    grid-template-columns: auto 1fr;
+  }
+  .relabel-row-controls {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  .rpi-cv-weights-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 }

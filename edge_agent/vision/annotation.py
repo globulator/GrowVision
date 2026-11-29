@@ -4,6 +4,12 @@ from typing import Any
 import edge_agent.vision as _v
 from shared.schemas import PlantMeasurementMeta
 
+COLOR_LIGHT_GREEN_CONTOUR = (
+    140,
+    255,
+    120,
+)  # Светло-зелёная обводка контуров кустов (BGR)
+
 
 def _get_pil_font(size: int) -> Any:
     """Возвращает FreeType TTF-шрифт с поддержкой кириллицы или безопасный default fallback."""
@@ -172,7 +178,6 @@ def draw_cv_annotations(
     # BGR цвета для OpenCV
     COLOR_PURPLE = (240, 32, 160)  # Яркий фиолетовый (BGR)
     COLOR_RED = (0, 0, 255)  # Красный
-    COLOR_GREEN = (0, 220, 0)  # Зеленый контур
     COLOR_ARUCO_YELLOW = (0, 255, 255)  # Жёлтая рамка ArUco (#FFFF00)
     COLOR_MARKER_BLUE = (255, 136, 0)  # Синяя рамка цветового маркера (#0088FF)
     COLOR_DARK = (15, 15, 15)  # Темная обводка
@@ -266,12 +271,17 @@ def draw_cv_annotations(
 
     # Геометрическая обработка каждого обнаруженного растения
     for idx, (cnt, _) in enumerate(contours_with_area):
-        # 1. Контур с темной обводкой
+        # 1. Чёткая светло-зелёная обводка периметра куста поверх контрастной тёмной окантовки
         _v.cv2.drawContours(
             annotated, [cnt], -1, COLOR_DARK, outline_thickness, _v.cv2.LINE_AA
         )
         _v.cv2.drawContours(
-            annotated, [cnt], -1, COLOR_GREEN, thickness, _v.cv2.LINE_AA
+            annotated,
+            [cnt],
+            -1,
+            COLOR_LIGHT_GREEN_CONTOUR,
+            thickness,
+            _v.cv2.LINE_AA,
         )
 
         # 2. Красная точка в центре
