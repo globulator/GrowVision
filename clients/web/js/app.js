@@ -13,11 +13,12 @@ import {
   closeProfileModal,
   closeSessionsModal,
   initProfile,
+  openProfileModal,
   setProfileUpdatedHandler,
   setProfileUser,
   setSelfSessionTerminatedHandler,
 } from './profile.js';
-import { initDialogs, showError, showToast } from './dialogs.js';
+import { initDialogs, showConfirm, showError, showToast } from './dialogs.js';
 import {
   closeGalleryModal,
   initGallery,
@@ -30,23 +31,37 @@ import {
   openTestSnapModal,
   setTestSnapRole,
 } from './test_snap.js';
-import { initRpiSetup, updateRpiRole } from './rpi_setup.js';
-import { closeClimateModal, initClimate, updateClimateRole } from './climate.js';
+import { closeRpiModal, initRpiSetup, openRpiModal, updateRpiRole } from './rpi_setup.js';
+import {
+  closeClimateModal,
+  initClimate,
+  openClimateModal,
+  updateClimateRole,
+} from './climate.js';
 import {
   closeLightControlModal,
   initLightControl,
+  openLightControlModal,
   setLightChangedHandler,
   updateLightRole,
 } from './light_control.js';
 import {
   initCameras,
   updateCamerasRole,
+  openCamerasModal,
   openLiveModal,
   closeCamerasModal,
   closeLiveModal,
   setCamerasChangedHandler,
   setLiveProfileSavedHandler,
 } from './cameras.js';
+import {
+  closeDbMaintenanceModal,
+  initDbMaintenance,
+  openDbMaintenanceModal,
+  setDbChangedHandler,
+  updateDbMaintenanceRole,
+} from './db_maintenance.js';
 import {
   initUnits,
   loadAndRenderUnits,
@@ -110,6 +125,57 @@ function updateHeaderUi() {
   if (devSlot) {
     devSlot.classList.toggle('hidden', role !== 'developer');
   }
+
+  // Пункты мобильного бургер-меню строго по роли
+  const isAuth = role === 'biologist' || role === 'developer';
+  const isDev = role === 'developer';
+
+  const mobileProfileBtn = document.getElementById('mobile-nav-profile');
+  if (mobileProfileBtn) {
+    mobileProfileBtn.classList.toggle('hidden', !isAuth);
+    const nameSpan = document.getElementById('mobile-nav-profile-name');
+    if (nameSpan) {
+      nameSpan.textContent = name ? `Профиль (${name})` : 'Профиль';
+    }
+  }
+  const mobileLightBtn = document.getElementById('mobile-nav-light');
+  if (mobileLightBtn) mobileLightBtn.classList.toggle('hidden', !isAuth);
+
+  const mobileClimateBtn = document.getElementById('mobile-nav-climate');
+  if (mobileClimateBtn) mobileClimateBtn.classList.toggle('hidden', !isAuth);
+
+  const mobileCamerasBtn = document.getElementById('mobile-nav-cameras');
+  if (mobileCamerasBtn) mobileCamerasBtn.classList.toggle('hidden', !isAuth);
+
+  const mobileRpiBtn = document.getElementById('mobile-nav-rpi');
+  if (mobileRpiBtn) mobileRpiBtn.classList.toggle('hidden', !isDev);
+
+  const mobileDbBtn = document.getElementById('mobile-nav-db');
+  if (mobileDbBtn) mobileDbBtn.classList.toggle('hidden', !isDev);
+
+  const mobileLoginBtn = document.getElementById('mobile-nav-login');
+  if (mobileLoginBtn) mobileLoginBtn.classList.toggle('hidden', isAuth);
+
+  const mobileLogoutBtn = document.getElementById('mobile-nav-logout');
+  if (mobileLogoutBtn) mobileLogoutBtn.classList.toggle('hidden', !isAuth);
+}
+
+function closeMobileNav() {
+  const drawer = document.getElementById('mobile-nav-drawer');
+  const burgerBtn = document.getElementById('header-burger-btn');
+  if (drawer) drawer.classList.add('hidden');
+  if (burgerBtn) burgerBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleMobileNav() {
+  const drawer = document.getElementById('mobile-nav-drawer');
+  const burgerBtn = document.getElementById('header-burger-btn');
+  if (!drawer) return;
+  const willOpen = drawer.classList.contains('hidden');
+  drawer.classList.toggle('hidden', !willOpen);
+  if (burgerBtn) {
+    burgerBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  }
 }
 
 // Применение роли ко всем компонентам
@@ -119,6 +185,7 @@ function applyRole(role) {
   setGalleryRole(role);
   setTestSnapRole(role);
   updateRpiRole(role);
+  updateDbMaintenanceRole(role);
   updateLightRole(role);
   updateCamerasRole(role);
   updateClimateRole(role);
@@ -127,12 +194,15 @@ function applyRole(role) {
 }
 
 function closeAllModals() {
+  closeMobileNav();
   closeGalleryModal();
   closeTestSnapModal();
   closeCamerasModal();
   closeLiveModal();
   closeUnitEditorModal();
   closeLightControlModal();
+  closeRpiModal();
+  closeDbMaintenanceModal();
   closeProfileModal();
   closeSessionsModal();
   closeClimateModal();
@@ -291,6 +361,18 @@ async function bootstrap() {
   initGallery();
   initTestSnap();
   initRpiSetup();
+  initDbMaintenance();
+  setDbChangedHandler(async ({ fullReset }) => {
+    if (fullReset) {
+      currentUser = { authenticated: false, role: 'guest', login: null };
+      applyRole('guest');
+      closeAllModals();
+      await initSession();
+      await loadAndRenderUnits({ bustCache: true });
+      return;
+    }
+    await loadAndRenderUnits({ bustCache: true });
+  });
   initLightControl();
   setLightChangedHandler(async () => {
     await loadAndRenderUnits({ bustCache: true });
@@ -357,11 +439,67 @@ async function bootstrap() {
     confirmNoBtn.addEventListener('click', hideLogoutConfirm);
   }
 
+  initMobileNav();
+
   await initSession();
   await loadAndRenderUnits();
   await loadFooterVersion();
 
   startBackgroundPolling();
+}
+
+function initMobileNav() {
+  const burgerBtn = document.getElementById('header-burger-btn');
+  const drawer = document.getElementById('mobile-nav-drawer');
+
+  if (burgerBtn) {
+    burgerBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMobileNav();
+    });
+  }
+
+  const bindNavAction = (id, handler) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('click', () => {
+      closeMobileNav();
+      handler();
+    });
+  };
+
+  bindNavAction('mobile-nav-profile', () => openProfileModal());
+  bindNavAction('mobile-nav-light', () => openLightControlModal());
+  bindNavAction('mobile-nav-climate', () => openClimateModal());
+  bindNavAction('mobile-nav-cameras', () => openCamerasModal({ scan: true }));
+  bindNavAction('mobile-nav-rpi', () => openRpiModal());
+  bindNavAction('mobile-nav-db', () => openDbMaintenanceModal());
+  bindNavAction('mobile-nav-login', () => openLoginModal());
+  bindNavAction('mobile-nav-logout', async () => {
+    const confirmed = await showConfirm(
+      'Выйти из системы? Для повторного входа потребуется пароль или инвайт-код.',
+      'Выход из системы',
+      'Выйти',
+      'Отмена'
+    );
+    if (confirmed) {
+      await performLogout();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!drawer || drawer.classList.contains('hidden')) return;
+    const header = document.querySelector('.app-header');
+    if (header && !header.contains(e.target)) {
+      closeMobileNav();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && drawer && !drawer.classList.contains('hidden')) {
+      closeMobileNav();
+    }
+  });
 }
 
 window.addEventListener('DOMContentLoaded', bootstrap);

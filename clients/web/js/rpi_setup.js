@@ -54,6 +54,12 @@ let commandInput = null;
 let copyBtn = null;
 let copyText = null;
 
+let mockIntervalSection = null;
+let mockIntervalForm = null;
+let mockIntervalInput = null;
+let mockIntervalSaveBtn = null;
+let mockIntervalDirty = false;
+
 export function initRpiSetup() {
   btnRpiSetup = document.getElementById('btn-rpi-setup');
   rpiStatusDot = document.getElementById('rpi-status-dot');
@@ -87,6 +93,11 @@ export function initRpiSetup() {
   copyBtn = document.getElementById('rpi-copy-btn');
   copyText = document.getElementById('rpi-copy-text');
 
+  mockIntervalSection = document.getElementById('rpi-mock-interval-section');
+  mockIntervalForm = document.getElementById('rpi-mock-interval-form');
+  mockIntervalInput = document.getElementById('rpi-mock-interval-input');
+  mockIntervalSaveBtn = document.getElementById('rpi-mock-interval-save-btn');
+
   getRpiModalCtrl().bind();
 
   if (btnRpiSetup) {
@@ -103,6 +114,16 @@ export function initRpiSetup() {
 
   if (copyBtn) {
     copyBtn.addEventListener('click', handleCopyCommand);
+  }
+
+  if (mockIntervalInput) {
+    mockIntervalInput.addEventListener('input', () => {
+      mockIntervalDirty = true;
+    });
+  }
+
+  if (mockIntervalForm) {
+    mockIntervalForm.addEventListener('submit', handleMockIntervalSave);
   }
 }
 
@@ -164,22 +185,37 @@ function applyStatusData(statusData) {
     rpiLiveText.style.color = isOnline ? '#22c55e' : '#94a3b8';
   }
 
-  // Режим (read-only бейдж)
+  // Режим (read-only бейдж) и блок интервала эмуляции
+  const hwMode =
+    (statusData &&
+      statusData.rpi_telemetry &&
+      statusData.rpi_telemetry.hardware_mode) ||
+    (statusData && statusData.is_real_rpi ? 'rpi' : 'mock');
+
   if (rpiLiveMode) {
     if (!isOnline) {
       rpiLiveMode.textContent = 'Режим: Не подключено';
+    } else if (hwMode === 'mock') {
+      rpiLiveMode.textContent = 'Режим: Эмуляция (mock)';
     } else {
-      const hwMode =
-        (statusData &&
-          statusData.rpi_telemetry &&
-          statusData.rpi_telemetry.hardware_mode) ||
-        (statusData && statusData.is_real_rpi ? 'rpi' : 'mock');
-      if (hwMode === 'mock') {
-        rpiLiveMode.textContent = 'Режим: Эмуляция (mock)';
-      } else {
-        rpiLiveMode.textContent = 'Режим: Реальная плата (RPi)';
-      }
+      rpiLiveMode.textContent = 'Режим: Реальная плата (RPi)';
     }
+  }
+
+  const showMockInterval = Boolean(isOnline && hwMode === 'mock');
+  if (mockIntervalSection) {
+    mockIntervalSection.classList.toggle('hidden', !showMockInterval);
+  }
+  if (
+    showMockInterval &&
+    mockIntervalInput &&
+    document.activeElement !== mockIntervalInput &&
+    !mockIntervalDirty
+  ) {
+    const cfg = statusData && statusData.settings;
+    const rawMockSec = cfg && cfg.mock_capture_interval_sec;
+    const val = Number(rawMockSec);
+    mockIntervalInput.value = String(Number.isFinite(val) && val >= 1 ? val : 10);
   }
 
   // Метрики телеметрии платы
@@ -309,11 +345,17 @@ function applyStatusData(statusData) {
   }
 }
 
-async function openRpiModal() {
+export async function openRpiModal() {
   if (currentRole !== 'developer') return;
   const modalCtrl = getRpiModalCtrl();
   if (!modalCtrl.getElement()) return;
 
+  mockIntervalDirty = false;
+  const mockErrEl = document.getElementById('rpi-mock-interval-error');
+  if (mockErrEl) {
+    mockErrEl.textContent = '';
+    mockErrEl.classList.add('hidden');
+  }
   modalCtrl.open();
 
   // Предзаполнение адреса сервера, если пусто
@@ -341,8 +383,46 @@ async function openRpiModal() {
   }
 }
 
-function closeRpiModal() {
+export function closeRpiModal() {
   getRpiModalCtrl().close();
+}
+
+async function handleMockIntervalSave(e) {
+  e.preventDefault();
+  if (currentRole !== 'developer' || !mockIntervalInput) return;
+
+  const errEl = document.getElementById('rpi-mock-interval-error');
+  const setErr = (msg) => {
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+  };
+
+  setErr('');
+  const val = Number(mockIntervalInput.value);
+  if (!Number.isInteger(val) || val < 1 || val > 86400) {
+    setErr('Интервал должен быть целым числом от 1 до 86400 с');
+    return;
+  }
+
+  if (mockIntervalSaveBtn) mockIntervalSaveBtn.disabled = true;
+  try {
+    const res = await api.patchSystemSettings({ mock_capture_interval_sec: val });
+    mockIntervalDirty = false;
+    const savedVal =
+      res && res.mock_capture_interval_sec !== undefined ? res.mock_capture_interval_sec : val;
+    mockIntervalInput.value = String(savedVal);
+    showToast(`Интервал автосъёмки (mock): ${savedVal} с`);
+  } catch (err) {
+    setErr(err.message || 'Не удалось сохранить интервал эмуляции');
+  } finally {
+    if (mockIntervalSaveBtn) mockIntervalSaveBtn.disabled = false;
+  }
 }
 
 function toggleNetbirdKeyVisibility() {

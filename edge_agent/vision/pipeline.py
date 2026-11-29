@@ -312,6 +312,34 @@ class VisionPipeline:
             return self.model_path.name
         return "none"
 
+    def get_segmentation_capabilities(self) -> dict[str, Any]:
+        """Возвращает реальную доступность режимов сегментации ('onnx' и 'hsv')."""
+        hsv_available = bool((_v.CV2_AVAILABLE and _v.np is not None) or self.mock_mode)
+
+        onnx_available = False
+        onnx_unavailable_reason: str | None = None
+        if not _v.ORT_AVAILABLE or _v.ort is None:
+            onnx_unavailable_reason = "onnxruntime не установлен"
+        elif self.model_path is None or not Path(self.model_path).is_file():
+            onnx_unavailable_reason = "Файл ONNX-модели не найден"
+        elif self._session_load_failed and self._last_failed_path == self.model_path:
+            onnx_unavailable_reason = "Не удалось загрузить ONNX-модель"
+        else:
+            onnx_available = True
+
+        available_modes: list[str] = []
+        if onnx_available:
+            available_modes.append("onnx")
+        if hsv_available:
+            available_modes.append("hsv")
+
+        return {
+            "available_modes": available_modes,
+            "onnx_available": onnx_available,
+            "hsv_available": hsv_available,
+            "onnx_unavailable_reason": onnx_unavailable_reason,
+        }
+
     @staticmethod
     def _extract_best_aruco_corner(
         corners: Any, ids: Any, dict_label: Any
@@ -562,10 +590,26 @@ class VisionPipeline:
         annotated_bytes = enc_img.tobytes() if success else b""
         return annotated_bytes, measurements
 
-    @staticmethod
-    def _normalize_segmentation_mode(segmentation_mode: str | None) -> str:
+    def _normalize_segmentation_mode(self, segmentation_mode: str | None) -> str:
+        """Разрешает режим сегментации в конкретный ('onnx' или 'hsv')."""
         raw = str(segmentation_mode or "auto").strip().lower()
-        return raw if raw in ("auto", "onnx", "hsv") else "auto"
+        if raw == "hsv":
+            return "hsv"
+
+        caps = self.get_segmentation_capabilities()
+        onnx_ready = bool(self._session is not None or caps.get("onnx_available"))
+
+        if raw == "onnx":
+            if onnx_ready:
+                return "onnx"
+            reason = caps.get("onnx_unavailable_reason") or "ONNX недоступен"
+            _v.logger.warning(
+                f"ONNX-сегментация недоступна ({reason}). Используется HSV-пайплайн."
+            )
+            return "hsv"
+
+        # Обратная совместимость для 'auto' и неизвестных значений
+        return "onnx" if onnx_ready else "hsv"
 
     def segment_plants(
         self,
@@ -582,8 +626,8 @@ class VisionPipeline:
     ) -> tuple[bytes, list[PlantMeasurementMeta]]:
         """Выполняет сегментацию растений и отрисовку маски на кадре.
 
-        Поддерживает режимы segmentation_mode: 'auto' (ONNX при наличии модели, иначе HSV),
-        'onnx' (принудительно ONNX с безопасным фолбэком в HSV) и 'hsv'.
+        Поддерживает режимы segmentation_mode: 'onnx' (с безопасным фолбэком в HSV),
+        'hsv' и 'auto' (авторазрешение в 'onnx' при доступности модели, иначе в 'hsv').
         Возвращает кортеж (annotated_image_bytes, measurements).
         """
         if not _v.CV2_AVAILABLE:
@@ -594,22 +638,8 @@ class VisionPipeline:
 
         mode = self._normalize_segmentation_mode(segmentation_mode)
 
-        # 1. Явный HSV-режим либо auto в mock_mode без доступного ONNX-файла/сессии
-        has_loadable_onnx_in_mock = bool(
-            _v.ORT_AVAILABLE
-            and _v.ort is not None
-            and self.model_path is not None
-            and self.model_path.is_file()
-            and not (
-                self._session_load_failed and self._last_failed_path == self.model_path
-            )
-        )
-        if mode == "hsv" or (
-            mode == "auto"
-            and self.mock_mode
-            and self._session is None
-            and not has_loadable_onnx_in_mock
-        ):
+        # 1. Явный или разрешённый HSV-режим
+        if mode == "hsv":
             return self._segment_plants_hsv(
                 image_bytes,
                 aruco_area_px=aruco_area_px,
@@ -622,10 +652,8 @@ class VisionPipeline:
                 color_marker_corners=color_marker_corners,
             )
 
-        # 2. Ленивая загрузка ONNX-сессии (в mock_mode разрешаем при mode=='onnx' или наличии .onnx в auto)
-        session = self._ensure_session(
-            allow_in_mock=(mode == "onnx" or has_loadable_onnx_in_mock)
-        )
+        # 2. Ленивая загрузка ONNX-сессии (в mock_mode разрешаем, если ONNX доступен)
+        session = self._ensure_session(allow_in_mock=True)
         if session is None:
             return self._segment_plants_hsv(
                 image_bytes,

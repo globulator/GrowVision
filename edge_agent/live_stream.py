@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -61,12 +62,14 @@ class LiveStreamManager:
         client: Any = None,
         mock_cameras: bool = False,
         vision: Any = None,
+        on_segmentation_mode_changed: Callable[[str, str], None] | None = None,
     ):
         self.mode = mode.lower()
         self.v4l_by_id_dir = Path(v4l_by_id_dir) if v4l_by_id_dir else None
         self.client = client
         self.mock_cameras = bool(mock_cameras)
         self.vision = vision
+        self._on_segmentation_mode_changed = on_segmentation_mode_changed
 
         self.lock = threading.Lock()
         self._cap_lock = threading.Lock()
@@ -82,7 +85,7 @@ class LiveStreamManager:
         self.is_paused: bool = False
         self.device_online: bool = True
         self.stream_mode: str = "raw"
-        self.segmentation_mode: str = "auto"
+        self.segmentation_mode: str = self._default_segmentation_mode()
         self.last_activity_time: float = time.time()
         self.rgb_gains: tuple[float, float, float] = (1.0, 1.0, 1.0)
         self._camera_context: dict[str, Any] = {}
@@ -179,13 +182,51 @@ class LiveStreamManager:
             self.stream_mode = norm
             logger.info(f"[LIVE] Режим потока переключён на {norm}")
 
-    def set_segmentation_mode(self, mode: str) -> None:
-        """Переключает движок сегментации ('auto', 'onnx' или 'hsv')."""
+    def _get_vision_capabilities(self) -> dict[str, Any] | None:
+        """Безопасно запрашивает capabilities у vision pipeline, если он задан."""
+        if self.vision is None:
+            return None
+        caps_fn = getattr(self.vision, "get_segmentation_capabilities", None)
+        if not callable(caps_fn):
+            return None
+        caps = caps_fn()
+        return caps if isinstance(caps, dict) else None
+
+    def _default_segmentation_mode(self) -> str:
+        """Возвращает режим сегментации по умолчанию ('onnx' при доступности, иначе 'hsv')."""
+        caps = self._get_vision_capabilities()
+        if caps is not None:
+            return "onnx" if caps.get("onnx_available") else "hsv"
+        return "hsv"
+
+    def _resolve_segmentation_mode(self, mode: str | None) -> str:
+        """Разрешает режим сегментации в конкретный ('onnx' или 'hsv') с учётом capabilities."""
         raw = str(mode or "auto").strip().lower()
-        norm = raw if raw in ("auto", "onnx", "hsv") else "auto"
-        if norm != self.segmentation_mode:
+        if raw == "hsv":
+            return "hsv"
+
+        caps = self._get_vision_capabilities()
+        if raw == "onnx":
+            if caps is not None and not caps.get("onnx_available", False):
+                reason = caps.get("onnx_unavailable_reason") or "ONNX недоступен"
+                logger.warning(
+                    f"[LIVE] Режим сегментации 'onnx' недоступен ({reason}), фолбэк в 'hsv'"
+                )
+                return "hsv"
+            return "onnx"
+
+        return self._default_segmentation_mode()
+
+    def set_segmentation_mode(self, mode: str) -> None:
+        """Переключает движок сегментации ('onnx' или 'hsv', с разрешением 'auto')."""
+        norm = self._resolve_segmentation_mode(mode)
+        changed = norm != self.segmentation_mode
+        if changed:
             self.segmentation_mode = norm
             logger.info(f"[LIVE] Режим сегментации переключён на {norm}")
+        if self.active_camera_id and callable(self._on_segmentation_mode_changed):
+            with contextlib.suppress(Exception):
+                self._on_segmentation_mode_changed(self.active_camera_id, norm)
 
     def set_camera_context(
         self,
@@ -405,6 +446,7 @@ class LiveStreamManager:
         height: int = 720,
         pixel_format: str = "MJPG",
         port: int = 8080,
+        segmentation_mode: str | None = None,
     ) -> bool:
         """Запускает Live-стрим для указанной камеры."""
         with self.lock:
@@ -416,6 +458,8 @@ class LiveStreamManager:
                 and self.current_height == height
                 and self.current_format == pixel_format
             ):
+                if segmentation_mode is not None:
+                    self.set_segmentation_mode(segmentation_mode)
                 self.touch()
                 return True
 
@@ -423,9 +467,16 @@ class LiveStreamManager:
             self._stop_internal()
             if prev_cam != camera_hardware_id:
                 self.rgb_gains = (1.0, 1.0, 1.0)
-                self.segmentation_mode = "auto"
 
             self.active_camera_id = camera_hardware_id
+            if segmentation_mode is not None:
+                self.set_segmentation_mode(segmentation_mode)
+            elif prev_cam is not None and prev_cam != camera_hardware_id:
+                self.segmentation_mode = self._default_segmentation_mode()
+            else:
+                self.segmentation_mode = self._resolve_segmentation_mode(
+                    self.segmentation_mode
+                )
             self.current_width = width
             self.current_height = height
             self.current_format = pixel_format

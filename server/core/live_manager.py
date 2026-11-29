@@ -24,7 +24,7 @@ class LiveCameraSession:
         self.is_paused: bool = False
         self.is_active: bool = False
         self.mode: str = "raw"
-        self.segmentation_mode: str = "auto"
+        self.segmentation_mode: str = "hsv"
         self.device_online: bool = True
         self.color_marker_detected: bool = False
         self.stream_error: str | None = None
@@ -51,10 +51,15 @@ class LiveCameraSession:
                 else self.latest_raw_frame
             )
 
-    def set_segmentation_mode(self, mode: str) -> None:
-        """Устанавливает режим сегментации ('auto', 'onnx' или 'hsv')."""
+    def set_segmentation_mode(self, mode: str, *, onnx_available: bool = False) -> None:
+        """Устанавливает конкретный режим сегментации ('onnx' или 'hsv')."""
         raw = str(mode or "auto").strip().lower()
-        self.segmentation_mode = raw if raw in ("auto", "onnx", "hsv") else "auto"
+        if raw == "onnx":
+            self.segmentation_mode = "onnx"
+        elif raw == "hsv":
+            self.segmentation_mode = "hsv"
+        else:
+            self.segmentation_mode = "onnx" if onnx_available else "hsv"
 
     def _update_fps_window(self, now: float) -> None:
         """Обновляет мгновенный FPS по скользящему окну последних кадров."""

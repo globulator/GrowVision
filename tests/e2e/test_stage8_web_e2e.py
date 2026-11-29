@@ -551,7 +551,7 @@ def test_stage8_8_fix_web_tg_auth_flow(e2e_uvicorn_server):
         assert me_data["telegram_url"] == "https://t.me/bio_seamless_user"
         assert me_data["role"] == "developer"
 
-    # 10. Проверка структуры Web SPA файлов
+    # 10. Проверка структуры Web SPA файлов (единый ВК-вход/регистрация этапа 17)
     index_html = (ROOT_DIR / "clients" / "web" / "index.html").read_text(
         encoding="utf-8"
     )
@@ -560,19 +560,21 @@ def test_stage8_8_fix_web_tg_auth_flow(e2e_uvicorn_server):
         encoding="utf-8"
     )
 
-    # Проверка формы входа и регистрации в index.html (без пошаговых кодов верификации)
+    # Проверка единой двухшаговой формы входа/регистрации в index.html
     assert 'class="form-group password-group">' in index_html
-    assert 'id="register-form"' in index_html
-    assert 'id="reg-telegram"' in index_html
+    assert 'id="login-form"' in index_html
+    assert 'id="register-complete-form"' in index_html
+    assert 'id="login-vk"' in index_html
+    assert 'id="login-password-toggle"' in index_html
     assert 'id="reg-first-name"' in index_html
     assert 'id="reg-last-name"' in index_html
-    assert "#modal-register.hidden" in style_css
+    assert ".auth-step.hidden" in style_css
 
-    # Проверка lookup и отсутствия поллинга кодов в auth.js
-    assert "telegramLookup" in auth_js
+    # Проверка webContinue/registerComplete и отсутствия поллинга TG-кодов в auth.js
+    assert "webContinue" in auth_js
+    assert "registerComplete" in auth_js
     assert "startPollingCodeDelivery" not in auth_js
     assert "getCodeStatus" not in auth_js
-    assert "link-to-login" in auth_js
 
 
 def test_stage8_9_fix_gallery_fps_snap_e2e(e2e_uvicorn_server):

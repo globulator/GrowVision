@@ -60,28 +60,65 @@ class TelegramLookupResponse(BaseModel):
     telegram_url: str | None = None
 
 
+class WebContinueRequest(BaseModel):
+    """Тело запроса POST /api/auth/web/continue."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    vk: str
+    access_code: str | None = None
+    password: str | None = None
+
+    @field_validator("vk")
+    @classmethod
+    def validate_vk(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Поле vk не может быть пустым")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def validate_access_code_field(self) -> "WebContinueRequest":
+        code = (self.access_code or self.password or "").strip()
+        if not code:
+            raise ValueError("Поле access_code не может быть пустым")
+        self.access_code = code
+        return self
+
+
+class WebContinueResponse(BaseModel):
+    """Ответ на POST /api/auth/web/continue."""
+
+    status: Literal["ok", "needs_registration"]
+    action: Literal["login", "register"]
+    role: str
+    vk_handle: str
+    vk_url: str
+    login: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+
+
 class WebRegisterCompleteRequest(BaseModel):
     """Тело запроса POST /api/auth/web/register/complete (и /api/auth/web/register)."""
 
     model_config = ConfigDict(extra="ignore")
 
+    vk: str | None = None
     telegram: str | None = None
     telegram_id: int | None = None
     first_name: str | None = None
     last_name: str | None = None
     full_name: str | None = None
-    access_code: str
+    access_code: str | None = None
     password: str | None = None
-
-    @field_validator("access_code")
-    @classmethod
-    def validate_access_code(cls, v: str, info: ValidationInfo) -> str:
-        if not isinstance(v, str) or not v.strip():
-            raise ValueError(f"Поле {info.field_name} не может быть пустым")
-        return v.strip()
 
     @model_validator(mode="after")
     def validate_full_name_fields(self) -> "WebRegisterCompleteRequest":
+        code = (self.access_code or self.password or "").strip()
+        if not code:
+            raise ValueError("Поле access_code не может быть пустым")
+        self.access_code = code
+
         fn = (self.first_name or "").strip()
         ln = (self.last_name or "").strip()
         full = (self.full_name or "").strip()
@@ -95,6 +132,9 @@ class WebRegisterCompleteRequest(BaseModel):
         self.full_name = full
         self.first_name = fn or None
         self.last_name = ln or None
+        if self.vk is not None:
+            vk_clean = self.vk.strip()
+            self.vk = vk_clean or None
         if self.telegram is not None:
             tg = self.telegram.strip()
             self.telegram = tg or None
@@ -106,19 +146,19 @@ class WebLoginRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    telegram: str
+    vk: str | None = None
+    telegram: str | None = None
     code: str | None = None
     password: str | None = None
 
-    @field_validator("telegram")
-    @classmethod
-    def validate_telegram(cls, v: str) -> str:
-        if not isinstance(v, str) or not v.strip():
-            raise ValueError("Поле telegram не может быть пустым")
-        return v.strip()
-
     @model_validator(mode="after")
     def validate_code(self) -> "WebLoginRequest":
+        if self.vk is not None:
+            self.vk = self.vk.strip() or None
+        if self.telegram is not None:
+            self.telegram = self.telegram.strip() or None
+        if not self.vk and not self.telegram:
+            raise ValueError("Необходимо указать vk или telegram")
         c = (self.code or self.password or "").strip()
         if not c:
             raise ValueError("Поле code не может быть пустым")
@@ -132,6 +172,8 @@ class WebLoginResponse(BaseModel):
     role: str
     login: str
     status: str = "ok"
+    vk_handle: str | None = None
+    vk_url: str | None = None
 
 
 class WebMeResponse(BaseModel):
@@ -145,6 +187,8 @@ class WebMeResponse(BaseModel):
     external_id: str | None = None
     telegram_username: str | None = None
     telegram_url: str | None = None
+    vk_handle: str | None = None
+    vk_url: str | None = None
     authorized_at: str | None = None
     last_active_at: str | None = None
     bot_username: str | None = None
@@ -160,12 +204,14 @@ class MeResponse(BaseModel):
     external_id: str
     telegram_username: str | None = None
     telegram_url: str | None = None
+    vk_handle: str | None = None
+    vk_url: str | None = None
     authorized_at: str
     last_active_at: str
 
 
 class UpdateLoginRequest(BaseModel):
-    """Тело запроса на изменение отображаемого имени и/или Telegram пользователя."""
+    """Тело запроса на изменение отображаемого имени и/или VK/Telegram пользователя."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -173,6 +219,7 @@ class UpdateLoginRequest(BaseModel):
     first_name: str | None = None
     last_name: str | None = None
     full_name: str | None = None
+    vk: str | None = None
     telegram: str | None = None
 
     @model_validator(mode="after")
@@ -187,6 +234,8 @@ class UpdateLoginRequest(BaseModel):
         if len(raw_login) > 64:
             raise ValueError("Длина имени не должна превышать 64 символа")
         self.login = raw_login
+        if self.vk is not None:
+            self.vk = self.vk.strip()
         if self.telegram is not None:
             self.telegram = self.telegram.strip()
         return self
@@ -216,6 +265,8 @@ class SessionInfo(BaseModel):
     logged_out_at: str | None = None
     telegram_username: str | None = None
     telegram_url: str | None = None
+    vk_handle: str | None = None
+    vk_url: str | None = None
     is_current: bool = False
 
 
@@ -228,6 +279,8 @@ __all__ = [
     "TelegramContactSync",
     "TelegramLookupResponse",
     "UpdateLoginRequest",
+    "WebContinueRequest",
+    "WebContinueResponse",
     "WebLoginRequest",
     "WebLoginResponse",
     "WebMeResponse",

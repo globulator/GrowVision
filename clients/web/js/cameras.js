@@ -31,6 +31,10 @@ export function updateCamerasRole(role) {
   if (btn) {
     btn.classList.toggle('hidden', currentRole === 'guest');
   }
+  if (currentRole === 'guest') {
+    closeCamerasModal();
+    closeLiveModal();
+  }
 }
 
 function formatCalibrationSummary(summary) {

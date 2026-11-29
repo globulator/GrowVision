@@ -30,6 +30,7 @@ from server.core.climate import (
     run_climate_scheduler_step,
     touch_esp_seen,
 )
+from server.core.db_maintenance import set_server_started_at
 from server.core.light_state import (
     compute_active_pin_states,
     sync_app_state_pins,
@@ -133,6 +134,7 @@ def _handle_esp_adapter_request_sync(
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Жизненный цикл приложения: инициализация БД, пинов, сигналов и фоновых задач."""
     init_db()
+    set_server_started_at()
     live_manager.reset_shutdown()
     live_manager.bind_loop(asyncio.get_running_loop())
 

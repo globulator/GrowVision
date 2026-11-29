@@ -97,6 +97,20 @@ def init_db(target_engine: Engine | None = None) -> None:
                 conn.commit()
 
         with contextlib.suppress(Exception):
+            res = conn.execute(text("PRAGMA table_info(cameras);")).fetchall()
+            cam_cols = {row[1] for row in res}
+            if "created_at" not in cam_cols:
+                conn.execute(
+                    text("ALTER TABLE cameras ADD COLUMN created_at DATETIME;")
+                )
+                conn.execute(
+                    text(
+                        "UPDATE cameras SET created_at = '1970-01-01 00:00:00' WHERE created_at IS NULL;"
+                    )
+                )
+                conn.commit()
+
+        with contextlib.suppress(Exception):
             res = conn.execute(
                 text("PRAGMA table_info(plant_measurements);")
             ).fetchall()

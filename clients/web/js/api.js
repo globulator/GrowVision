@@ -27,8 +27,13 @@ async function requestRaw(url, options = {}, defaultHeaders = {}) {
     }
 
     if (response.status === 401) {
-      // Игнорируем 401 для самого эндпоинта проверки сессии и логина
-      if (!url.includes('/api/auth/web/me') && !url.includes('/api/auth/web/login')) {
+      // Игнорируем 401 для эндпоинтов проверки сессии, входа и регистрации
+      if (
+        !url.includes('/api/auth/web/me') &&
+        !url.includes('/api/auth/web/login') &&
+        !url.includes('/api/auth/web/continue') &&
+        !url.includes('/api/auth/web/register')
+      ) {
         if (typeof onUnauthorizedCallback === 'function') {
           onUnauthorizedCallback();
         }
@@ -132,28 +137,31 @@ export const api = {
       method: 'POST',
     }),
 
-  // Регистрация в Web SPA (без кодов подтверждения)
-  telegramLookup: (telegram) =>
-    request(`/api/auth/web/telegram-lookup?telegram=${encodeURIComponent(telegram)}`),
+  // Единый вход и регистрация в Web SPA через ВКонтакте
+  webContinue: ({ vk, access_code }) =>
+    request('/api/auth/web/continue', {
+      method: 'POST',
+      body: JSON.stringify({ vk, access_code }),
+    }),
 
-  registerComplete: ({ telegram, first_name, last_name, full_name, access_code, password }) =>
+  registerComplete: ({ vk, telegram, first_name, last_name, full_name, access_code, password }) =>
     request('/api/auth/web/register/complete', {
       method: 'POST',
       body: JSON.stringify({
+        vk: vk || null,
         telegram: telegram || null,
         first_name: first_name || null,
         last_name: last_name || null,
         full_name: full_name || null,
-        access_code,
-        password,
+        access_code: access_code || password,
       }),
     }),
 
   // Вход и выход
-  login: ({ telegram, code, password }) =>
+  login: ({ vk, telegram, code, password }) =>
     request('/api/auth/web/login', {
       method: 'POST',
-      body: JSON.stringify({ telegram, code: code || password }),
+      body: JSON.stringify({ vk: vk || null, telegram: telegram || null, code: code || password }),
     }),
 
   logout: () =>
@@ -245,8 +253,14 @@ export const api = {
   // Версия системы
   getVersion: () => request('/api/version'),
 
-  // Системный статус (для разработчика)
+  // Системный статус и обслуживание БД (для разработчика)
   getSystemStatus: () => request('/api/system/status'),
+  getDbStatus: () => request('/api/system/db/status'),
+  runDbMaintenance: (action) =>
+    request('/api/system/db/maintenance', {
+      method: 'POST',
+      body: JSON.stringify({ action, confirm: true }),
+    }),
 
   // Помощник настройки Edge-агента (Raspberry Pi)
   getEdgeSetupDefaults: () => request('/api/edge/setup/defaults'),

@@ -382,6 +382,7 @@ def test_system_status_completeness_with_cameras_settings_and_telemetry(
         "capture_interval_hours": 2,
         "debug_mode": True,
         "capture_delay_sec": 2.5,
+        "mock_capture_interval_sec": 10,
     }
     assert data["rpi_telemetry"]["hardware"]["uptime_sec"] == 94500
     assert data["rpi_telemetry"]["hardware"]["cpu_temp_c"] == 51.2
