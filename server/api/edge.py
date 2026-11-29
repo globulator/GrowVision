@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from server.api.deps import format_utc_z, get_db, verify_edge_key
 from server.core.area import calculate_area_display
 from server.core.camera_calibration import get_segmentation_capabilities
+from server.core.cv_calibration_service import get_cv_weights_state
 from server.core.light_state import (
     get_global_day_night_settings,
     get_global_light_mode,
@@ -248,6 +249,7 @@ def edge_heartbeat(
         mock_capture_interval_sec=mock_capture_interval_sec,
         global_light_mode=global_light_mode,
         global_flash_mode=global_flash_mode,
+        cv_weights=get_cv_weights_state(db),
     )
 
 

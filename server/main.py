@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from server.api.auth import router as auth_router
 from server.api.cameras import router as cameras_router
 from server.api.climate import climate_router, esp_router
+from server.api.control import captures_router
 from server.api.control import router as control_router
 from server.api.edge import router as edge_router
 from server.api.edge_setup import router as edge_setup_router
@@ -223,6 +224,7 @@ app.include_router(auth_router)
 app.include_router(installations_router)
 app.include_router(cameras_router)
 app.include_router(control_router)
+app.include_router(captures_router)
 app.include_router(timelapse_router)
 app.include_router(system_router)
 app.include_router(esp_router)

@@ -27,6 +27,7 @@ from server.core.light_state import (
     set_installation_day_night_settings,
     sync_app_state_pins,
 )
+from server.core.relabel_service import relabel_capture
 from server.core.rgb import resolve_capture_display_rel_path
 from server.core.state import EphemeralSnapshot, app_state
 from server.core.system_status import (
@@ -39,6 +40,29 @@ from shared.light_cycle import normalize_hhmm, validate_day_night_window
 from shared.pins import format_gpio_pins, normalize_hex_color
 
 router = APIRouter(prefix="/api/control", tags=["control"])
+captures_router = APIRouter(prefix="/api/captures", tags=["captures"])
+
+
+class CaptureRelabelRequest(BaseModel):
+    """Тело запроса POST /api/captures/{capture_id}/relabel."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    plant_count: int | None = Field(default=None, ge=0)
+    area_direction: Literal["larger", "smaller"] | None = None
+    area_value: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_feedback_present(self) -> "CaptureRelabelRequest":
+        if (
+            self.plant_count is None
+            and self.area_direction is None
+            and self.area_value is None
+        ):
+            raise ValueError(
+                "Необходимо указать хотя бы одно поле: plant_count, area_direction или area_value"
+            )
+        return self
 
 
 class SnapRequest(BaseModel):
@@ -1008,3 +1032,20 @@ def get_installation_relays(
         "flash_gpio_pin": format_gpio_pins(snap["flash_pins"]),
         **snap,
     }
+
+
+@captures_router.post("/{capture_id}/relabel", response_model=dict[str, Any])
+def post_capture_relabel(
+    capture_id: int,
+    body: CaptureRelabelRequest,
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """POST /api/captures/{capture_id}/relabel (Biologist, Developer): ручная переразметка кадра."""
+    return relabel_capture(
+        db,
+        capture_id,
+        plant_count=body.plant_count,
+        area_direction=body.area_direction,
+        area_value=body.area_value,
+    )
