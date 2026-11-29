@@ -11,109 +11,199 @@
 
   <!-- Верхняя шапка -->
   <header class="app-header glass-panel">
-    <div class="header-left">
-      <div class="header-logo">
-        <svg class="brand-logo" viewBox="0 0 120 90" width="32" height="32" fill="none" aria-label="GrowVision" role="img">
-          <defs>
-            <style>
-              .st0 { fill: #3a7c6b; }
-              .st1 { fill: #008e66; }
-              .st2 { fill: #378574; }
-              .st3 { fill: #00b073; }
-              .st4 { fill: #00af72; }
-              .st5 { fill: #008e65; }
-            </style>
-          </defs>
-          <path class="st5" d="M112.59,13.54s-.07.31-.19.57c-14.7,21.53-20.82,59.62-50.31,65.65-15.79,3.23-27.97-5.54-43.27-6.11,4.93-3.11,11-3.98,16.79-3.39,4.46.46,8.84,2.25,13.27,2.94,5.4.83,11.13.78,16.13-1.63-14.82,4.33-27.03-6.78-42.09-1.76-7.34,2.45-11.12,7.24-16.36,12.37-.06.06-.11.12-.16.18-.16.17-.31.34-.49.48.01-.06.02-.12.04-.17.03-.08.08-.15.12-.22.03-.05.07-.1.09-.15.03-.04.05-.08.07-.12.02-.03-.01-.08,0-.11l.08-.07s.03-.02.03-.03c.85-1.49,1.88-3.05,3.02-4.62,3.45-4.7,7.97-9.47,12.14-12.46,19.19-13.7,29.36,5.27,47.32-.18,18.12-5.5,29.28-32.81,41.34-48.25.81-1.03,1.62-2.01,2.43-2.92Z"/>
-          <path class="st3" d="M114.8,5.57c-1.84,3.09-4.15,6.52-6.84,9.79-5.91,7.21-13.66,13.67-22.22,14.18-7.85.46-13.77-3.24-21.06-4.65-28.84-5.61-41.02,32.93-56.37,49.96-.16.18-.36.28-.42.32h-.01s0-.1,0-.1l.18-.18.04-.04s-.02-.08,0-.11l.1-.11C24.58,52.12,29.13,11.95,64.18,9.62c13.24-.88,24.49,5.28,37.49,5.48-5.32,3.64-12,4.47-18.32,3.7-2.98-.36-5.93-1.26-8.89-1.72-6.32-.98-13-1.4-18.86,1.62,1.82-.42,3.65-.91,5.53-1.09,10.46-.97,19.76,4.03,30.29,2.94,9.94-1.03,17.26-7.7,23.38-14.98Z"/>
-          <path class="st4" d="M60.12,28.27c9.27,0,16.78,7.51,16.78,16.78s-7.51,16.77-16.78,16.77-16.78-7.51-16.78-16.77,7.52-16.78,16.78-16.78ZM74.92,45.03c0-8.17-6.63-14.79-14.8-14.79s-14.8,6.62-14.8,14.79,6.63,14.8,14.8,14.8,14.8-6.62,14.8-14.8Z"/>
-          <path class="st1" d="M66.21,41.91c3.83,7.53-6.92,13.97-11.69,7.04-4.26-6.2,3.07-13.7,9.28-9.56-5.06,1.41.2,7.44,2.41,2.52Z"/>
-          <path class="st3" d="M8.31,74.85c-.04.06-.08.11-.13.16-.09.09-.19.15-.29.16.06-.04.26-.14.42-.32Z"/>
-          <path class="st2" d="M8.2,74.63l-.1.11s.06-.08.1-.11Z"/>
-          <path class="st2" d="M8.18,75.01l-1.13,1.37c.06-.45.53-.88.83-1.2h.01c.1-.02.2-.08.29-.17Z"/>
-          <path class="st2" d="M8.06,74.89l-.18.18c.01-.1.12-.15.18-.18Z"/>
-          <path class="st5" d="M6.56,82.18l-.16.18c.05-.06.1-.12.16-.18Z"/>
-          <path class="st5" d="M6.4,82.36l-.18.21c-.28.3-.45.43-.27.1-.02.05-.03.11-.04.17.18-.14.33-.31.49-.48Z"/>
-          <path class="st0" d="M6.22,82.57l-.81.93.66-1.05c-.04.07-.09.14-.12.22-.18.33,0,.2.27-.1Z"/>
-          <path class="st5" d="M6.07,82.45l.09-.15c-.02.05-.06.1-.09.15Z"/>
-        </svg>
-        <span class="logo-title">GrowVision</span>
-      </div>
-    </div>
-
-    <div class="header-right">
-      <!-- Постоянный индикатор роли -->
-      <span id="header-role-badge" class="role-badge role-guest">Гость</span>
-      <button type="button" id="header-user-name" class="user-name user-name-btn hidden" title="Учётная запись" aria-label="Учётная запись"></button>
-
-      <!-- Слот разработчика: кнопки подключения Raspberry Pi и управления светом -->
-      <div id="header-dev-slot" class="dev-slot hidden">
-        <button id="btn-rpi-setup" class="btn-icon btn-rpi-badge" title="Подключение Raspberry Pi" aria-label="Подключение Raspberry Pi">
-          <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="4" y="4" width="16" height="16" rx="2"/>
-            <rect x="9" y="9" width="6" height="6"/>
-            <line x1="9" y1="1" x2="9" y2="4"/>
-            <line x1="15" y1="1" x2="15" y2="4"/>
-            <line x1="9" y1="20" x2="9" y2="23"/>
-            <line x1="15" y1="20" x2="15" y2="23"/>
-            <line x1="20" y1="9" x2="23" y2="9"/>
-            <line x1="20" y1="14" x2="23" y2="14"/>
-            <line x1="1" y1="9" x2="4" y2="9"/>
-            <line x1="1" y1="14" x2="4" y2="14"/>
+    <div class="header-inner">
+      <div class="header-left">
+        <div class="header-logo">
+          <svg class="brand-logo" viewBox="0 0 120 90" width="32" height="32" fill="none" aria-label="GrowVision" role="img">
+            <defs>
+              <style>
+                .st0 { fill: #3a7c6b; }
+                .st1 { fill: #008e66; }
+                .st2 { fill: #378574; }
+                .st3 { fill: #00b073; }
+                .st4 { fill: #00af72; }
+                .st5 { fill: #008e65; }
+              </style>
+            </defs>
+            <path class="st5" d="M112.59,13.54s-.07.31-.19.57c-14.7,21.53-20.82,59.62-50.31,65.65-15.79,3.23-27.97-5.54-43.27-6.11,4.93-3.11,11-3.98,16.79-3.39,4.46.46,8.84,2.25,13.27,2.94,5.4.83,11.13.78,16.13-1.63-14.82,4.33-27.03-6.78-42.09-1.76-7.34,2.45-11.12,7.24-16.36,12.37-.06.06-.11.12-.16.18-.16.17-.31.34-.49.48.01-.06.02-.12.04-.17.03-.08.08-.15.12-.22.03-.05.07-.1.09-.15.03-.04.05-.08.07-.12.02-.03-.01-.08,0-.11l.08-.07s.03-.02.03-.03c.85-1.49,1.88-3.05,3.02-4.62,3.45-4.7,7.97-9.47,12.14-12.46,19.19-13.7,29.36,5.27,47.32-.18,18.12-5.5,29.28-32.81,41.34-48.25.81-1.03,1.62-2.01,2.43-2.92Z"/>
+            <path class="st3" d="M114.8,5.57c-1.84,3.09-4.15,6.52-6.84,9.79-5.91,7.21-13.66,13.67-22.22,14.18-7.85.46-13.77-3.24-21.06-4.65-28.84-5.61-41.02,32.93-56.37,49.96-.16.18-.36.28-.42.32h-.01s0-.1,0-.1l.18-.18.04-.04s-.02-.08,0-.11l.1-.11C24.58,52.12,29.13,11.95,64.18,9.62c13.24-.88,24.49,5.28,37.49,5.48-5.32,3.64-12,4.47-18.32,3.7-2.98-.36-5.93-1.26-8.89-1.72-6.32-.98-13-1.4-18.86,1.62,1.82-.42,3.65-.91,5.53-1.09,10.46-.97,19.76,4.03,30.29,2.94,9.94-1.03,17.26-7.7,23.38-14.98Z"/>
+            <path class="st4" d="M60.12,28.27c9.27,0,16.78,7.51,16.78,16.78s-7.51,16.77-16.78,16.77-16.78-7.51-16.78-16.77,7.52-16.78,16.78-16.78ZM74.92,45.03c0-8.17-6.63-14.79-14.8-14.79s-14.8,6.62-14.8,14.79,6.63,14.8,14.8,14.8,14.8-6.62,14.8-14.8Z"/>
+            <path class="st1" d="M66.21,41.91c3.83,7.53-6.92,13.97-11.69,7.04-4.26-6.2,3.07-13.7,9.28-9.56-5.06,1.41.2,7.44,2.41,2.52Z"/>
+            <path class="st3" d="M8.31,74.85c-.04.06-.08.11-.13.16-.09.09-.19.15-.29.16.06-.04.26-.14.42-.32Z"/>
+            <path class="st2" d="M8.2,74.63l-.1.11s.06-.08.1-.11Z"/>
+            <path class="st2" d="M8.18,75.01l-1.13,1.37c.06-.45.53-.88.83-1.2h.01c.1-.02.2-.08.29-.17Z"/>
+            <path class="st2" d="M8.06,74.89l-.18.18c.01-.1.12-.15.18-.18Z"/>
+            <path class="st5" d="M6.56,82.18l-.16.18c.05-.06.1-.12.16-.18Z"/>
+            <path class="st5" d="M6.4,82.36l-.18.21c-.28.3-.45.43-.27.1-.02.05-.03.11-.04.17.18-.14.33-.31.49-.48Z"/>
+            <path class="st0" d="M6.22,82.57l-.81.93.66-1.05c-.04.07-.09.14-.12.22-.18.33,0,.2.27-.1Z"/>
+            <path class="st5" d="M6.07,82.45l.09-.15c-.02.05-.06.1-.09.15Z"/>
           </svg>
-          <span id="rpi-status-dot" class="status-dot offline" title="Edge-агент офлайн"></span>
-        </button>
+          <span class="logo-title">GrowVision</span>
+        </div>
+      </div>
 
-        <button id="btn-light-menu" class="btn-icon btn-light-badge hidden" title="Управление светом и реле" aria-label="Управление светом и реле">
+      <div class="header-right">
+        <!-- Постоянный индикатор роли -->
+        <span id="header-role-badge" class="role-badge role-guest">Гость</span>
+        <button type="button" id="header-user-name" class="user-name user-name-btn header-desktop-only hidden" title="Учётная запись" aria-label="Учётная запись"></button>
+
+        <!-- Слот разработчика: Raspberry Pi и управление БД -->
+        <div id="header-dev-slot" class="dev-slot header-desktop-only hidden">
+          <button id="btn-rpi-setup" class="btn-icon btn-rpi-badge" title="Подключение Raspberry Pi" aria-label="Подключение Raspberry Pi">
+            <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="4" y="4" width="16" height="16" rx="2"/>
+              <rect x="9" y="9" width="6" height="6"/>
+              <line x1="9" y1="1" x2="9" y2="4"/>
+              <line x1="15" y1="1" x2="15" y2="4"/>
+              <line x1="9" y1="20" x2="9" y2="23"/>
+              <line x1="15" y1="20" x2="15" y2="23"/>
+              <line x1="20" y1="9" x2="23" y2="9"/>
+              <line x1="20" y1="14" x2="23" y2="14"/>
+              <line x1="1" y1="9" x2="4" y2="9"/>
+              <line x1="1" y1="14" x2="4" y2="14"/>
+            </svg>
+            <span id="rpi-status-dot" class="status-dot offline" title="Edge-агент офлайн"></span>
+          </button>
+
+          <button id="btn-db-menu" class="btn-icon btn-db-badge hidden" title="Управление базой данных" aria-label="Управление базой данных">
+            <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Кнопка «Управление светом и реле» (биолог и разработчик) -->
+        <button id="btn-light-menu" class="btn-icon btn-light-badge header-desktop-only hidden" title="Управление светом и реле" aria-label="Управление светом и реле">
           <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 18h6"/>
             <path d="M10 22h4"/>
             <path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/>
           </svg>
         </button>
-      </div>
 
-      <!-- Кнопка «Климат и полив» (ESP) -->
-      <button id="btn-climate-menu" class="btn-icon btn-climate-badge" title="Климат и полив" aria-label="Климат и полив">
-        <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
+        <!-- Кнопка «Климат и полив» (ESP) (биолог и разработчик) -->
+        <button id="btn-climate-menu" class="btn-icon btn-climate-badge header-desktop-only hidden" title="Климат и полив" aria-label="Климат и полив">
+          <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
+          </svg>
+          <span id="esp-status-dot" class="status-dot offline" title="ESP офлайн"></span>
+        </button>
+
+        <!-- Кнопка «Камеры» (биолог и разработчик) -->
+        <button id="btn-cameras-menu" class="btn-icon btn-cameras-badge header-desktop-only hidden" title="Камеры" aria-label="Камеры">
+          <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+        </button>
+
+        <!-- Кнопка «Войти» (только SVG для Гостя) -->
+        <button id="header-btn-login" class="btn-icon header-desktop-only" title="Войти в систему" aria-label="Войти в систему">
+          <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+            <polyline points="10 17 15 12 10 7"/>
+            <line x1="15" y1="12" x2="3" y2="12"/>
+          </svg>
+        </button>
+
+        <!-- Кнопка «Выйти» (только SVG для авторизованных) -->
+        <button id="header-btn-logout" class="btn-icon header-desktop-only hidden" title="Выйти" aria-label="Выйти">
+          <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+            <polyline points="16 17 21 12 16 7"/>
+            <line x1="21" y1="12" x2="9" y2="12"/>
+          </svg>
+        </button>
+
+        <!-- Компактное inline-подтверждение выхода -->
+        <div id="header-logout-confirm" class="logout-confirm-inline header-desktop-only hidden">
+          <span class="logout-confirm-text">Выйти? Для повторного входа потребуется код.</span>
+          <button type="button" id="header-logout-confirm-yes" class="btn btn-danger btn-xs">Да</button>
+          <button type="button" id="header-logout-confirm-no" class="btn btn-secondary btn-xs">Отмена</button>
+        </div>
+
+        <!-- Мобильная кнопка-бургер (видна только <= 768px) -->
+        <button type="button" id="header-burger-btn" class="btn-icon header-burger-btn" title="Меню" aria-label="Меню" aria-expanded="false" aria-controls="mobile-nav-drawer">
+          <svg class="icon-svg" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Мобильное бургер-меню (<= 768px) -->
+    <nav id="mobile-nav-drawer" class="mobile-nav-drawer hidden" aria-label="Мобильное меню">
+      <button type="button" id="mobile-nav-profile" class="mobile-nav-item hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+          <circle cx="12" cy="7" r="4"/>
         </svg>
-        <span id="esp-status-dot" class="status-dot offline" title="ESP офлайн"></span>
+        <span id="mobile-nav-profile-name">Профиль</span>
       </button>
 
-      <!-- Кнопка «Камеры» для авторизованных пользователей -->
-      <button id="btn-cameras-menu" class="btn-icon btn-cameras-badge hidden" title="Камеры" aria-label="Камеры">
-        <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+      <button type="button" id="mobile-nav-light" class="mobile-nav-item hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 18h6"/>
+          <path d="M10 22h4"/>
+          <path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/>
+        </svg>
+        <span>Свет и реле</span>
+      </button>
+
+      <button type="button" id="mobile-nav-climate" class="mobile-nav-item hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>
+        </svg>
+        <span>ESP (Климат и полив)</span>
+      </button>
+
+      <button type="button" id="mobile-nav-cameras" class="mobile-nav-item hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
           <circle cx="12" cy="13" r="4"/>
         </svg>
+        <span>Камеры</span>
       </button>
 
-      <!-- Кнопка «Войти» (только SVG для Гостя) -->
-      <button id="header-btn-login" class="btn-icon" title="Войти в систему" aria-label="Войти в систему">
-        <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+      <button type="button" id="mobile-nav-rpi" class="mobile-nav-item hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="4" y="4" width="16" height="16" rx="2"/>
+          <rect x="9" y="9" width="6" height="6"/>
+        </svg>
+        <span>Raspberry Pi</span>
+      </button>
+
+      <button type="button" id="mobile-nav-db" class="mobile-nav-item hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="12" cy="5" rx="9" ry="3"/>
+          <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+          <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+        </svg>
+        <span>База данных</span>
+      </button>
+
+      <button type="button" id="mobile-nav-login" class="mobile-nav-item">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
           <polyline points="10 17 15 12 10 7"/>
           <line x1="15" y1="12" x2="3" y2="12"/>
         </svg>
+        <span>Войти</span>
       </button>
 
-      <!-- Кнопка «Выйти» (только SVG для авторизованных) -->
-      <button id="header-btn-logout" class="btn-icon hidden" title="Выйти" aria-label="Выйти">
-        <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+      <button type="button" id="mobile-nav-logout" class="mobile-nav-item mobile-nav-danger hidden">
+        <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
           <polyline points="16 17 21 12 16 7"/>
           <line x1="21" y1="12" x2="9" y2="12"/>
         </svg>
+        <span>Выйти</span>
       </button>
-
-      <!-- Компактное inline-подтверждение выхода -->
-      <div id="header-logout-confirm" class="logout-confirm-inline hidden">
-        <span class="logout-confirm-text">Выйти? Для повторного входа потребуется код.</span>
-        <button type="button" id="header-logout-confirm-yes" class="btn btn-danger btn-xs">Да</button>
-        <button type="button" id="header-logout-confirm-no" class="btn btn-secondary btn-xs">Отмена</button>
-      </div>
-    </div>
+    </nav>
   </header>
 
   <!-- Плашка: Сервер GrowVision недоступен (в потоке документа под шапкой) -->
@@ -172,11 +262,11 @@
 
   <!-- ==================== МОДАЛЬНЫЕ ОКНА ==================== -->
 
-  <!-- Модалка: Вход -->
+  <!-- Модалка: Единый вход / регистрация через ВКонтакте -->
   <div id="modal-login" class="modal-backdrop hidden">
     <div class="modal-window glass-panel">
       <div class="modal-header">
-        <h3 class="modal-title">Вход в GrowVision</h3>
+        <h3 id="login-modal-title" class="modal-title">Вход / Регистрация</h3>
         <button id="modal-login-close" class="btn-icon modal-close" title="Закрыть" aria-label="Закрыть">
           <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
             <line x1="18" y1="6" x2="6" y2="18"/>
@@ -185,80 +275,62 @@
         </button>
       </div>
 
-      <form id="login-form" class="modal-body">
-        <div class="form-group">
-          <label for="login-telegram">Telegram (@username или числовой ID)</label>
-          <input type="text" id="login-telegram" class="form-input" placeholder="@biologist или 12345678" required autocomplete="username">
-        </div>
-
-        <div class="form-group password-group">
-          <label for="login-password">Код доступа</label>
-          <div class="password-wrapper">
-            <input type="password" id="login-password" class="form-input" placeholder="Инвайт-код биолога или пароль разработчика" required autocomplete="current-password">
-            <button type="button" id="toggle-login-password" class="btn-icon btn-eye" title="Показать/скрыть код" aria-label="Показать/скрыть код">
-              <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                <circle cx="12" cy="12" r="3"/>
-              </svg>
-            </button>
+      <!-- Шаг 1: ВКонтакте и пароль доступа / одноразовый код -->
+      <div id="login-step-1" class="auth-step">
+        <form id="login-form" class="modal-body">
+          <div class="form-group">
+            <label for="login-vk">ВКонтакте (ID или ссылка https://vk.com/...)</label>
+            <input type="text" id="login-vk" class="form-input" placeholder="https://vk.com/id123456 или @username" required autocomplete="username">
           </div>
-        </div>
-        <div id="login-form-error" class="form-error-inline hidden"></div>
 
-        <div class="modal-actions">
-          <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block">Войти</button>
-          <button type="button" id="login-switch-to-reg" class="btn btn-secondary btn-block">Регистрация нового пользователя</button>
-        </div>
-      </form>
-    </div>
-  </div>
+          <div class="form-group password-group">
+            <label for="login-password">Пароль доступа или одноразовый код</label>
+            <div class="password-wrapper">
+              <input type="password" id="login-password" class="form-input" placeholder="Пароль разработчика, биолога или инвайт-код" required autocomplete="current-password">
+              <button type="button" id="login-password-toggle" class="btn-icon btn-eye" title="Показать/скрыть пароль" aria-label="Показать/скрыть пароль" aria-pressed="false">
+                <svg class="icon-svg icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+              </button>
+            </div>
+          </div>
 
-  <!-- Модалка: Регистрация (в 1 шаг, без кодов Telegram) -->
-  <div id="modal-register" class="modal-backdrop hidden">
-    <div class="modal-window glass-panel">
-      <div class="modal-header">
-        <h3 class="modal-title">Регистрация</h3>
-        <button id="modal-register-close" class="btn-icon modal-close" title="Закрыть" aria-label="Закрыть">
-          <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"/>
-            <line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
+          <div id="login-form-error" class="form-error-inline hidden"></div>
+
+          <div class="modal-actions">
+            <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block">Продолжить</button>
+          </div>
+        </form>
       </div>
 
-      <form id="register-form" class="modal-body">
-        <div class="form-group">
-          <label for="reg-telegram">Telegram (@username или ID, необязательно)</label>
-          <input type="text" id="reg-telegram" class="form-input" placeholder="@biologist или 12345678" autocomplete="username">
-          <span class="form-hint hidden" id="reg-tg-lookup-hint"></span>
-        </div>
+      <!-- Шаг 2: Завершение регистрации нового пользователя -->
+      <div id="login-step-2" class="auth-step hidden">
+        <form id="register-complete-form" class="modal-body">
+          <div class="reg-vk-preview">
+            <span class="reg-vk-preview-label">Профиль ВКонтакте:</span>
+            <a id="reg-vk-link" class="profile-tg-link" href="#" target="_blank" rel="noopener noreferrer">@id</a>
+            <span id="reg-role-hint" class="role-badge role-biologist">Биолог</span>
+          </div>
 
-        <div class="form-group">
-          <label for="reg-first-name">Имя</label>
-          <input type="text" id="reg-first-name" class="form-input" placeholder="Иван" maxlength="64" required>
-        </div>
+          <div class="form-group">
+            <label for="reg-first-name">Имя</label>
+            <input type="text" id="reg-first-name" class="form-input" placeholder="Иван" maxlength="64" required>
+          </div>
 
-        <div class="form-group">
-          <label for="reg-last-name">Фамилия</label>
-          <input type="text" id="reg-last-name" class="form-input" placeholder="Иванов" maxlength="64">
-        </div>
+          <div class="form-group">
+            <label for="reg-last-name">Фамилия</label>
+            <input type="text" id="reg-last-name" class="form-input" placeholder="Иванов" maxlength="64">
+          </div>
 
-        <div class="form-group">
-          <label for="reg-access-code">Код приглашения / пароль доступа</label>
-          <input type="text" id="reg-access-code" class="form-input" placeholder="Инвайт-код или мастер-пароль" required>
-        </div>
+          <div id="reg-form-error" class="form-error-inline hidden"></div>
 
-        <div id="reg-form-error" class="form-error-inline hidden"></div>
-
-        <div class="modal-actions">
-          <button type="submit" id="reg-submit-btn" class="btn btn-primary btn-block">Завершить регистрацию</button>
-        </div>
-
-        <div class="modal-switch-link">
-          <span>Уже зарегистрированы? </span>
-          <a href="#" id="link-to-login">Войти</a>
-        </div>
-      </form>
+          <div class="modal-actions">
+            <button type="submit" id="reg-submit-btn" class="btn btn-primary btn-block">Завершить</button>
+            <button type="button" id="reg-back-btn" class="btn btn-secondary btn-block">Назад</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 
@@ -560,6 +632,22 @@
           </div>
         </div>
 
+        <!-- Интервал съёмки в режиме эмуляции (видим ТОЛЬКО при online && hardware_mode === 'mock') -->
+        <div id="rpi-mock-interval-section" class="rpi-mock-interval-section hidden">
+          <div class="rpi-setup-section-title">Настройки эмуляции (mock)</div>
+          <form id="rpi-mock-interval-form" class="rpi-mock-interval-form">
+            <div class="form-group">
+              <label for="rpi-mock-interval-input" class="form-label">Интервал автосъёмки в режиме эмуляции, с</label>
+              <div class="rpi-mock-interval-row">
+                <input type="number" id="rpi-mock-interval-input" class="form-input" min="1" max="86400" step="1" value="10" required>
+                <button type="submit" id="rpi-mock-interval-save-btn" class="btn btn-primary">Сохранить</button>
+              </div>
+              <span class="form-hint">От 1 до 86400 секунд. Применяется к Edge-агенту в режиме эмуляции.</span>
+              <div id="rpi-mock-interval-error" class="form-error-inline hidden"></div>
+            </div>
+          </form>
+        </div>
+
         <!-- Подключение новой платы Edge -->
         <div class="rpi-setup-section-title">Подключение новой платы Edge</div>
         <form id="rpi-setup-form" class="rpi-setup-form">
@@ -758,9 +846,8 @@
           <div id="live-seg-mode-bar" class="live-seg-mode-bar">
             <span class="live-seg-mode-label">Сегментация:</span>
             <div id="live-seg-mode-control" class="segmented-control live-pill-segmented" role="group" aria-label="Движок сегментации">
-              <button type="button" id="live-seg-mode-auto" class="seg-btn active" data-seg-mode="auto">Авто</button>
               <button type="button" id="live-seg-mode-onnx" class="seg-btn" data-seg-mode="onnx">ONNX</button>
-              <button type="button" id="live-seg-mode-hsv" class="seg-btn" data-seg-mode="hsv">HSV</button>
+              <button type="button" id="live-seg-mode-hsv" class="seg-btn active" data-seg-mode="hsv">HSV</button>
             </div>
           </div>
         </div>
@@ -1024,7 +1111,7 @@
     </div>
   </div>
 
-  <!-- Модалка: Панель управления светом и реле (только разработчик) -->
+  <!-- Модалка: Панель управления светом и реле (биолог и разработчик) -->
   <div id="modal-light-control" class="modal-backdrop hidden">
     <div class="modal-window modal-window-medium glass-panel">
       <div class="modal-header">
@@ -1133,6 +1220,105 @@
     </div>
   </div>
 
+  <!-- Модалка: Управление базой данных (только разработчик) -->
+  <div id="modal-db-maintenance" class="modal-backdrop hidden">
+    <div class="modal-window modal-window-medium glass-panel">
+      <div class="modal-header">
+        <div class="modal-header-with-icon">
+          <svg class="icon-svg" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3"/>
+            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+          </svg>
+          <h3 class="modal-title">Управление базой данных</h3>
+        </div>
+        <div class="db-header-actions">
+          <button type="button" id="db-refresh-btn" class="btn-icon" title="Обновить статистику" aria-label="Обновить статистику">
+            <svg class="icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"/>
+              <polyline points="1 20 1 14 7 14"/>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+          </button>
+          <button id="modal-db-maintenance-close" class="btn-icon modal-close" title="Закрыть" aria-label="Закрыть">
+            <svg class="icon-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-body db-maintenance-body">
+        <div class="db-meta-grid">
+          <div class="db-meta-item">
+            <span class="db-meta-label">Последний старт сервера</span>
+            <span id="db-server-started-at" class="db-meta-value">—</span>
+          </div>
+          <div class="db-meta-item">
+            <span class="db-meta-label">База данных</span>
+            <span id="db-database-url" class="db-meta-value">—</span>
+          </div>
+        </div>
+
+        <div class="db-stats-grid">
+          <div class="db-stat-card">
+            <span class="db-stat-label">Пользователи</span>
+            <strong id="db-stat-users" class="db-stat-value">0</strong>
+          </div>
+          <div class="db-stat-card">
+            <span class="db-stat-label">Установки</span>
+            <strong id="db-stat-installations" class="db-stat-value">0</strong>
+          </div>
+          <div class="db-stat-card">
+            <span class="db-stat-label">Камеры</span>
+            <strong id="db-stat-cameras" class="db-stat-value">0</strong>
+          </div>
+          <div class="db-stat-card">
+            <span class="db-stat-label">Снимки</span>
+            <strong id="db-stat-captures" class="db-stat-value">0</strong>
+          </div>
+          <div class="db-stat-card">
+            <span class="db-stat-label">Замеры</span>
+            <strong id="db-stat-measurements" class="db-stat-value">0</strong>
+          </div>
+          <div class="db-stat-card">
+            <span class="db-stat-label">Команды Edge</span>
+            <strong id="db-stat-edge-commands" class="db-stat-value">0</strong>
+          </div>
+          <div class="db-stat-card db-stat-card-wide">
+            <span class="db-stat-label">Медиафайлы</span>
+            <strong id="db-stat-media" class="db-stat-value">0 шт. (0 Б)</strong>
+          </div>
+        </div>
+
+        <div id="db-maintenance-error" class="form-error-inline hidden"></div>
+
+        <div class="db-actions-list">
+          <button type="button" id="db-action-media-only" class="btn btn-secondary btn-block db-action-btn" data-db-action="media_only">
+            <span class="db-action-title">Очистить только медиа</span>
+            <span class="db-action-desc">Удаляет снимки и файлы на диске, сохраняя установки и камеры</span>
+          </button>
+
+          <button type="button" id="db-action-current-session" class="btn btn-secondary btn-block db-action-btn" data-db-action="current_session">
+            <span class="db-action-title">Очистить текущую сессию запуска</span>
+            <span class="db-action-desc">Удаляет снимки, замеры и команды Edge с момента запуска сервера</span>
+          </button>
+
+          <button type="button" id="db-action-units-cameras" class="btn btn-secondary btn-block db-action-btn" data-db-action="units_and_cameras">
+            <span class="db-action-title">Сбросить установки и камеры</span>
+            <span class="db-action-desc">Удаляет установки, камеры и медиа, сохраняя пользователей</span>
+          </button>
+
+          <button type="button" id="db-action-full-reset" class="btn btn-danger btn-block db-action-btn" data-db-action="full_reset">
+            <span class="db-action-title">Полный сброс БД и медиа</span>
+            <span class="db-action-desc">Удаляет все данные БД и медиафайлы, сбрасывает текущую сессию</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Модалка: Подтверждение действия (без системного confirm) -->
   <div id="modal-confirm" class="modal-backdrop hidden">
     <div class="modal-window modal-window-small glass-panel">
@@ -1209,7 +1395,7 @@
             <span id="profile-client-type-val" class="profile-info-value">—</span>
           </div>
           <div class="profile-info-item">
-            <span class="profile-info-label">Telegram / ID</span>
+            <span id="profile-contact-label" class="profile-info-label">ВКонтакте</span>
             <span id="profile-telegram-val" class="profile-info-value">—</span>
           </div>
           <div class="profile-info-item">
@@ -1231,7 +1417,11 @@
             <label for="profile-last-name-input" class="form-label">Фамилия</label>
             <input type="text" id="profile-last-name-input" class="form-input" maxlength="64" placeholder="Введите фамилию">
           </div>
-          <div class="form-group">
+          <div class="form-group" id="profile-vk-group">
+            <label for="profile-vk-input" class="form-label">ВКонтакте (ID или ссылка https://vk.com/...)</label>
+            <input type="text" id="profile-vk-input" class="form-input" maxlength="100" placeholder="@username или https://vk.com/id123456">
+          </div>
+          <div class="form-group hidden" id="profile-telegram-group">
             <label for="profile-telegram-input" class="form-label">Telegram (@username или ID, необязательно)</label>
             <input type="text" id="profile-telegram-input" class="form-input" maxlength="100" placeholder="@username или 12345678">
           </div>
@@ -1319,6 +1509,15 @@
       </div>
 
       <div class="modal-body climate-body">
+        <div id="climate-esp-offline-banner" class="climate-esp-offline-banner hidden" role="alert">
+          <svg class="offline-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span>Плата ESP офлайн. Управление поливом, вентиляцией и расписанием временно заблокировано.</span>
+        </div>
+
         <div class="climate-status-bar">
           <div class="climate-esp-indicator">
             <span id="climate-esp-dot" class="status-dot offline"></span>

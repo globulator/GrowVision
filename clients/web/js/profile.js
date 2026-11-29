@@ -112,25 +112,44 @@ function resolveTelegramUrl(externalId, telegramUsername, telegramUrl) {
   return null;
 }
 
-function renderTelegramValue(container, externalId, telegramUsername, telegramUrl) {
+function createExternalLink(url, text, className = 'profile-tg-link') {
+  const link = document.createElement('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.className = className;
+  link.textContent = text;
+  return link;
+}
+
+function renderContactValue(container, data) {
   if (!container) return;
   container.textContent = '';
 
-  const cleanUsername = telegramUsername
-    ? String(telegramUsername).replace(/^@/, '').trim()
-    : '';
-  const url = resolveTelegramUrl(externalId, cleanUsername, telegramUrl);
-  const extStr = externalId ? String(externalId).trim() : '';
+  const vkHandle = data.vk_handle ? String(data.vk_handle).trim() : '';
+  const vkUrl = data.vk_url ? String(data.vk_url).trim() : '';
+  if (vkUrl) {
+    container.appendChild(createExternalLink(vkUrl, vkHandle || vkUrl));
+    return;
+  }
 
-  if (url) {
-    const link = document.createElement('a');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.className = 'profile-tg-link';
-    link.textContent = cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`;
-    container.appendChild(link);
-    if (cleanUsername && extStr && !extStr.startsWith('@') && !extStr.startsWith('web:')) {
+  const cleanUsername = data.telegram_username
+    ? String(data.telegram_username).replace(/^@/, '').trim()
+    : '';
+  const tgUrl = resolveTelegramUrl(data.external_id, cleanUsername, data.telegram_url);
+  const extStr = data.external_id ? String(data.external_id).trim() : '';
+
+  if (tgUrl) {
+    container.appendChild(
+      createExternalLink(tgUrl, cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`)
+    );
+    if (
+      cleanUsername &&
+      extStr &&
+      !extStr.startsWith('@') &&
+      !extStr.startsWith('web:') &&
+      !extStr.startsWith('vk:')
+    ) {
       const idSpan = document.createElement('span');
       idSpan.className = 'profile-ext-id';
       idSpan.textContent = ` (ID: ${extStr})`;
@@ -139,8 +158,8 @@ function renderTelegramValue(container, externalId, telegramUsername, telegramUr
     return;
   }
 
-  if (extStr.startsWith('web:')) {
-    container.textContent = 'Не указан';
+  if (extStr.startsWith('web:') || extStr.startsWith('vk:')) {
+    container.textContent = vkHandle || 'Не указан';
     return;
   }
 
@@ -151,13 +170,19 @@ function fillProfileModal(data) {
   if (!data) return;
   const roleEl = document.getElementById('profile-role-val');
   const clientTypeEl = document.getElementById('profile-client-type-val');
+  const contactLabelEl = document.getElementById('profile-contact-label');
   const tgEl = document.getElementById('profile-telegram-val');
   const authAtEl = document.getElementById('profile-authorized-at-val');
   const lastActEl = document.getElementById('profile-last-active-at-val');
   const firstNameInput = document.getElementById('profile-first-name-input');
   const lastNameInput = document.getElementById('profile-last-name-input');
+  const vkGroup = document.getElementById('profile-vk-group');
+  const vkInput = document.getElementById('profile-vk-input');
+  const tgGroup = document.getElementById('profile-telegram-group');
   const tgInput = document.getElementById('profile-telegram-input');
   const devActions = document.getElementById('profile-dev-actions');
+
+  const isWebClient = !data.client_type || data.client_type === 'web';
 
   if (roleEl) {
     roleEl.textContent = '';
@@ -169,7 +194,10 @@ function fillProfileModal(data) {
   if (clientTypeEl) {
     clientTypeEl.textContent = formatClientTypeLabel(data.client_type || 'web');
   }
-  renderTelegramValue(tgEl, data.external_id, data.telegram_username, data.telegram_url);
+  if (contactLabelEl) {
+    contactLabelEl.textContent = isWebClient || data.vk_handle ? 'ВКонтакте' : 'Telegram / ID';
+  }
+  renderContactValue(tgEl, data);
   if (authAtEl) {
     authAtEl.textContent = formatDateTimeRu(data.authorized_at);
   }
@@ -181,6 +209,18 @@ function fillProfileModal(data) {
     if (firstNameInput) firstNameInput.value = first;
     if (lastNameInput) lastNameInput.value = last;
   }
+
+  if (vkGroup) {
+    vkGroup.classList.toggle('hidden', !isWebClient);
+  }
+  if (vkInput) {
+    vkInput.value = data.vk_handle || '';
+    vkInput.disabled = !isWebClient;
+  }
+
+  if (tgGroup) {
+    tgGroup.classList.toggle('hidden', isWebClient);
+  }
   if (tgInput) {
     const cleanUsername = data.telegram_username
       ? String(data.telegram_username).replace(/^@/, '').trim()
@@ -188,12 +228,12 @@ function fillProfileModal(data) {
     const extStr = data.external_id ? String(data.external_id).trim() : '';
     if (cleanUsername) {
       tgInput.value = `@${cleanUsername}`;
-    } else if (extStr && !extStr.startsWith('web:')) {
+    } else if (extStr && !extStr.startsWith('web:') && !extStr.startsWith('vk:')) {
       tgInput.value = extStr;
     } else {
       tgInput.value = '';
     }
-    tgInput.disabled = data.client_type && data.client_type !== 'web';
+    tgInput.disabled = isWebClient || (data.client_type && data.client_type !== 'web');
   }
   if (devActions) {
     devActions.classList.toggle('hidden', data.role !== 'developer');
@@ -235,11 +275,13 @@ async function handleProfileFormSubmit(e) {
 
   const fnInput = document.getElementById('profile-first-name-input');
   const lnInput = document.getElementById('profile-last-name-input');
+  const vkInput = document.getElementById('profile-vk-input');
   const tgInput = document.getElementById('profile-telegram-input');
   const saveBtn = document.getElementById('profile-save-btn');
 
   const firstName = fnInput ? fnInput.value.trim() : '';
   const lastName = lnInput ? lnInput.value.trim() : '';
+  const vk = vkInput ? vkInput.value.trim() : '';
   const telegram = tgInput ? tgInput.value.trim() : '';
   const fullName = [firstName, lastName].filter(Boolean).join(' ');
 
@@ -257,7 +299,10 @@ async function handleProfileFormSubmit(e) {
     first_name: firstName,
     last_name: lastName || null,
   };
-  if (tgInput && !tgInput.disabled) {
+  const isWebClient = !currentUserData?.client_type || currentUserData.client_type === 'web';
+  if (isWebClient && vkInput && !vkInput.disabled) {
+    payload.vk = vk;
+  } else if (tgInput && !tgInput.disabled) {
     payload.telegram = telegram;
   }
 
@@ -339,14 +384,21 @@ function renderSessionsList(container, sessions) {
       ? String(s.telegram_username).replace(/^@/, '').trim()
       : '';
     const tgUrl = resolveTelegramUrl(s.external_id, cleanUsername, s.telegram_url);
-    if (tgUrl) {
-      const userLink = document.createElement('a');
-      userLink.href = tgUrl;
-      userLink.target = '_blank';
-      userLink.rel = 'noopener noreferrer';
-      userLink.className = 'session-user-link';
-      userLink.textContent = s.login || (cleanUsername ? `@${cleanUsername}` : `ID: ${s.external_id}`);
-      whoWrap.appendChild(userLink);
+    const vkHandle = s.vk_handle ? String(s.vk_handle).trim() : '';
+    const vkUrl = s.vk_url ? String(s.vk_url).trim() : '';
+
+    if (s.client_type === 'web' && vkUrl) {
+      whoWrap.appendChild(
+        createExternalLink(vkUrl, s.login || vkHandle || 'Пользователь', 'session-user-link')
+      );
+    } else if (tgUrl) {
+      whoWrap.appendChild(
+        createExternalLink(
+          tgUrl,
+          s.login || (cleanUsername ? `@${cleanUsername}` : `ID: ${s.external_id}`),
+          'session-user-link'
+        )
+      );
     } else {
       const userSpan = document.createElement('span');
       userSpan.className = 'session-user-name';
@@ -386,10 +438,26 @@ function renderSessionsList(container, sessions) {
     whereLabel.textContent = 'Где';
     const whereVal = document.createElement('span');
     whereVal.className = 'session-meta-val';
+
     const extStr = s.external_id ? String(s.external_id) : '';
-    const idPart = extStr.startsWith('web:') ? 'Без Telegram' : `ID: ${extStr}`;
-    const tgPart = cleanUsername ? ` · @${cleanUsername}` : '';
-    whereVal.textContent = `${formatClientTypeLabel(s.client_type)} · ${idPart}${tgPart}`;
+    whereVal.appendChild(document.createTextNode(`${formatClientTypeLabel(s.client_type)} · `));
+    if (s.client_type === 'web' && vkUrl) {
+      whereVal.appendChild(createExternalLink(vkUrl, vkHandle || vkUrl, 'session-user-link'));
+    } else if (s.client_type === 'telegram' && tgUrl) {
+      const tgLabel = cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`;
+      whereVal.appendChild(createExternalLink(tgUrl, tgLabel, 'session-user-link'));
+      if (cleanUsername && extStr && !extStr.startsWith('@')) {
+        whereVal.appendChild(document.createTextNode(` (ID: ${extStr})`));
+      }
+    } else if (tgUrl) {
+      whereVal.appendChild(
+        createExternalLink(tgUrl, cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`, 'session-user-link')
+      );
+    } else {
+      const idPart = extStr.startsWith('web:') ? 'Без привязки' : extStr || '—';
+      whereVal.appendChild(document.createTextNode(idPart));
+    }
+
     whereItem.appendChild(whereLabel);
     whereItem.appendChild(whereVal);
 

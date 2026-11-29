@@ -16,7 +16,9 @@ let liveConnectTimeout = null;
 let liveStreamRetryTimer = null;
 let initialCameraSnapshot = null;
 let currentLiveLayer = 'raw'; // 'raw' или 'annotated'
-let currentSegmentationMode = 'auto'; // 'auto' | 'onnx' | 'hsv'
+let currentSegmentationMode = 'hsv'; // 'onnx' | 'hsv'
+let availableSegmentationModes = ['onnx', 'hsv'];
+let onnxUnavailableReason = null;
 let streamReady = false;
 let deviceOfflineShown = false;
 let hasFirstLiveStatus = false;
@@ -57,12 +59,11 @@ const v4l2 = createV4l2Controller({
         rgb: initRgb,
         segmentation_mode: initSegMode,
       };
-      currentSegmentationMode = initSegMode;
-      updateSegmentationModeButtonsUi();
+      applySegmentationCapabilities(data);
+      initialCameraSnapshot.segmentation_mode = currentSegmentationMode;
       colorMatrix.setDraftRgb(initRgb);
-    } else if (data && data.segmentation_mode) {
-      currentSegmentationMode = normalizeSegmentationMode(data.segmentation_mode);
-      updateSegmentationModeButtonsUi();
+    } else if (data) {
+      applySegmentationCapabilities(data);
     }
   },
 });
@@ -85,8 +86,39 @@ export function setLiveProfileSavedHandler(fn) {
 }
 
 function normalizeSegmentationMode(mode) {
-  const raw = String(mode || 'auto').trim().toLowerCase();
-  return raw === 'onnx' || raw === 'hsv' ? raw : 'auto';
+  const raw = String(mode || 'hsv').trim().toLowerCase();
+  return raw === 'onnx' ? 'onnx' : 'hsv';
+}
+
+function applySegmentationCapabilities(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (
+    Array.isArray(payload.available_segmentation_modes) &&
+    payload.available_segmentation_modes.length > 0
+  ) {
+    const parsed = payload.available_segmentation_modes
+      .map((m) => String(m || '').trim().toLowerCase())
+      .filter((m) => m === 'onnx' || m === 'hsv');
+    availableSegmentationModes = parsed.length > 0 ? parsed : ['hsv'];
+  } else if (payload.onnx_available === false) {
+    availableSegmentationModes = ['hsv'];
+  } else if (payload.onnx_available === true) {
+    availableSegmentationModes = ['onnx', 'hsv'];
+  }
+
+  if ('onnx_unavailable_reason' in payload) {
+    onnxUnavailableReason = payload.onnx_unavailable_reason || null;
+  }
+
+  if (payload.segmentation_mode) {
+    currentSegmentationMode = normalizeSegmentationMode(payload.segmentation_mode);
+  }
+  if (!availableSegmentationModes.includes(currentSegmentationMode)) {
+    currentSegmentationMode = availableSegmentationModes.includes('hsv')
+      ? 'hsv'
+      : availableSegmentationModes[0] || 'hsv';
+  }
+  updateSegmentationModeButtonsUi();
 }
 
 function updateLiveLayerButtonsUi() {
@@ -101,9 +133,20 @@ function updateSegmentationModeButtonsUi() {
   if (!container) return;
   const activeMode = normalizeSegmentationMode(currentSegmentationMode);
   container.querySelectorAll('.seg-btn').forEach((btn) => {
-    const isActive = btn.dataset.segMode === activeMode;
+    const mode = String(btn.dataset.segMode || '').trim().toLowerCase();
+    const isAvailable = availableSegmentationModes.includes(mode);
+    const isActive = isAvailable && mode === activeMode;
+    btn.disabled = !isAvailable;
+    btn.classList.toggle('disabled', !isAvailable);
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    if (!isAvailable && mode === 'onnx') {
+      btn.title = onnxUnavailableReason || 'ONNX-модель или onnxruntime недоступны';
+    } else if (!isAvailable) {
+      btn.title = 'Режим сегментации недоступен';
+    } else {
+      btn.title = mode === 'onnx' ? 'Сегментация ONNX' : 'Сегментация HSV';
+    }
   });
 }
 
@@ -235,6 +278,7 @@ async function updateLiveMetrics() {
     }
 
     colorMatrix.setColorMarkerDetected(Boolean(status.color_marker_detected));
+    applySegmentationCapabilities(status);
 
     if (status.device_online === false) {
       if (!deviceOfflineShown) {
@@ -307,7 +351,9 @@ export async function openLiveModal(camera) {
   v4l2.reset();
   initialCameraSnapshot = null;
   currentLiveLayer = 'raw';
-  currentSegmentationMode = 'auto';
+  currentSegmentationMode = 'hsv';
+  availableSegmentationModes = ['onnx', 'hsv'];
+  onnxUnavailableReason = null;
   liveStartedAt = Date.now();
   streamReady = false;
   deviceOfflineShown = false;
@@ -345,9 +391,8 @@ export async function openLiveModal(camera) {
     if (resEl && startRes && startRes.resolution) {
       resEl.textContent = startRes.resolution;
     }
-    if (startRes && startRes.segmentation_mode) {
-      currentSegmentationMode = normalizeSegmentationMode(startRes.segmentation_mode);
-      updateSegmentationModeButtonsUi();
+    if (startRes) {
+      applySegmentationCapabilities(startRes);
     }
   } catch (err) {
     setLiveViewportState('error', err.message || 'Ошибка запуска Live-стрима');
@@ -548,7 +593,9 @@ export async function closeLiveModal() {
   hasFirstLiveStatus = false;
   streamAttached = false;
   currentLiveLayer = 'raw';
-  currentSegmentationMode = 'auto';
+  currentSegmentationMode = 'hsv';
+  availableSegmentationModes = ['onnx', 'hsv'];
+  onnxUnavailableReason = null;
   updateSegmentationModeButtonsUi();
   initialCameraSnapshot = null;
   v4l2.reset();
@@ -645,6 +692,7 @@ export async function downloadSnapImage(url, unitName = 'unit', layerTag = 'raw'
 
 async function switchSegmentationMode(nextMode) {
   const normalized = normalizeSegmentationMode(nextMode);
+  if (!availableSegmentationModes.includes(normalized)) return;
   if (normalized === currentSegmentationMode) return;
   const prevMode = currentSegmentationMode;
   currentSegmentationMode = normalized;
@@ -655,7 +703,10 @@ async function switchSegmentationMode(nextMode) {
   }
   if (!activeCamera || !activeCamera.id) return;
   try {
-    await api.updateCameraControls(activeCamera.id, { segmentation_mode: normalized });
+    const res = await api.updateCameraControls(activeCamera.id, { segmentation_mode: normalized });
+    if (res) {
+      applySegmentationCapabilities(res);
+    }
   } catch (err) {
     currentSegmentationMode = prevMode;
     if (currentCameraControls) {

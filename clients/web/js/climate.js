@@ -16,6 +16,7 @@ const CLIMATE_HEADER_POLL_TASK = 'climate-header-esp';
 let currentRole = 'guest';
 let currentPeriod = '24h';
 let currentMode = 'manual';
+let lastEspOnline = false;
 let scheduleDirty = false;
 let climateModalCtrl = null;
 
@@ -125,7 +126,13 @@ function updateEspDots(isOnline) {
 function renderSummary(data) {
   if (!data) return;
   const online = Boolean(data.esp_online);
+  lastEspOnline = online;
   updateEspDots(online);
+
+  const offlineBanner = document.getElementById('climate-esp-offline-banner');
+  if (offlineBanner) {
+    offlineBanner.classList.toggle('hidden', online);
+  }
 
   const badge = document.getElementById('climate-esp-badge');
   if (badge) {
@@ -176,11 +183,12 @@ function renderSummary(data) {
   }
 
   currentMode = data.mode === 'auto' ? 'auto' : 'manual';
-  const editable = canControl();
+  const roleAllowed = canControl();
+  const editable = roleAllowed && online;
   const isAuto = currentMode === 'auto';
 
   const roleHint = document.getElementById('climate-role-hint');
-  if (roleHint) roleHint.classList.toggle('hidden', editable);
+  if (roleHint) roleHint.classList.toggle('hidden', roleAllowed);
 
   const modeCtrl = document.getElementById('climate-mode-control');
   if (modeCtrl) {
@@ -290,6 +298,15 @@ async function pollHeaderEspStatus() {
 
 export function updateClimateRole(role) {
   currentRole = role || 'guest';
+  const allowed = canControl();
+  const btn = document.getElementById('btn-climate-menu');
+  if (btn) {
+    btn.classList.toggle('hidden', !allowed);
+  }
+  if (!allowed) {
+    closeClimateModal();
+    return;
+  }
   const modal = document.getElementById('modal-climate');
   if (modal && !modal.classList.contains('hidden')) {
     refreshClimateData({ includeHistory: false });
@@ -297,6 +314,7 @@ export function updateClimateRole(role) {
 }
 
 export async function openClimateModal() {
+  if (!canControl()) return;
   const modalCtrl = getClimateModalCtrl();
   if (!modalCtrl.getElement()) return;
   scheduleDirty = false;
@@ -324,7 +342,7 @@ export function closeClimateModal() {
 }
 
 async function handleDeviceToggle(device, checked) {
-  if (!canControl()) return;
+  if (!canControl() || !lastEspOnline) return;
   showClimateError('');
   const toggleId = device === 'water' ? 'climate-water-toggle' : 'climate-fan-toggle';
   const toggle = document.getElementById(toggleId);
@@ -338,7 +356,7 @@ async function handleDeviceToggle(device, checked) {
     if (toggle) toggle.checked = !checked;
     showClimateError(err.message || 'Не удалось отправить команду на ESP');
   } finally {
-    if (toggle) toggle.disabled = !canControl() || currentMode === 'auto';
+    if (toggle) toggle.disabled = !canControl() || !lastEspOnline || currentMode === 'auto';
   }
 }
 
@@ -365,7 +383,7 @@ export function initClimate() {
   if (modeCtrl) {
     modeCtrl.querySelectorAll('.seg-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (btn.disabled || !canControl()) return;
+        if (btn.disabled || !canControl() || !lastEspOnline) return;
         const nextMode = btn.dataset.climateMode;
         showClimateError('');
         try {
@@ -419,7 +437,7 @@ export function initClimate() {
   if (schedForm) {
     schedForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!canControl()) return;
+      if (!canControl() || !lastEspOnline) return;
       showClimateError('');
       const payload = {
         water_interval_hours: Number(document.getElementById('climate-water-interval').value),
@@ -445,7 +463,7 @@ export function initClimate() {
   if (phForm) {
     phForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!canControl()) return;
+      if (!canControl() || !lastEspOnline) return;
       showClimateError('');
       const input = document.getElementById('climate-ph-input');
       const val = Number(String(input.value).replace(',', '.'));

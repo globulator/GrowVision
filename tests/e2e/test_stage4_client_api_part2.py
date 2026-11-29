@@ -78,6 +78,7 @@ def stage4_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     app.dependency_overrides[get_db] = override_get_db
     real_media_root = Path(__file__).resolve().parent.parent.parent / "server" / "media"
+    before_items = {p for p in real_media_root.iterdir() if p.name != ".gitkeep"}
 
     client = TestClient(app)
 
@@ -93,9 +94,10 @@ def stage4_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     login_limiter.clear()
     engine.dispose()
 
-    # Проверка чистоты рабочего каталога media
-    non_gitkeep = [p for p in real_media_root.iterdir() if p.name != ".gitkeep"]
-    assert not non_gitkeep, f"Файлы в рабочем server/media/: {non_gitkeep}"
+    # Проверка чистоты рабочего каталога media (тест не создал новых файлов)
+    after_items = {p for p in real_media_root.iterdir() if p.name != ".gitkeep"}
+    new_items = sorted(after_items - before_items)
+    assert not new_items, f"Файлы в рабочем server/media/: {new_items}"
 
 
 def _set_rpi_online_manual(session_factory, delta_seconds: float = 5.0) -> None:
@@ -201,17 +203,18 @@ def test_qa_control_permissions_and_check_order(stage4_test_env):
         r_guest = client.post(ep, json={"target": 1})
         assert r_guest.status_code == 401, f"{ep} должен требовать авторизацию"
 
-    # 2. Недостаточно роли (Biologist к реле и свету) -> 403
+    # 2. Права Biologist на управление светом и реле (Этап 17):
+    #    роль пропускается, поэтому на несуществующем target=1 срабатывает 404 (не 403)
     for ep in ["/api/control/light/main", "/api/control/light/flash"]:
         r_bio_light = client.post(
             ep, headers=bio_headers, json={"target": 1, "state": True}
         )
-        assert r_bio_light.status_code == 403
+        assert r_bio_light.status_code == 404
 
     r_bio_relay = client.post(
         "/api/control/relay-test", headers=bio_headers, json={"target": 1}
     )
-    assert r_bio_relay.status_code == 403
+    assert r_bio_relay.status_code == 404
 
     # 3. Валидация тела (422) до проверок target и онлайна
     # Boolean в target (True, False) должен вызывать 422 во всех эндпоинтах

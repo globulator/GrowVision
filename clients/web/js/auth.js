@@ -1,22 +1,29 @@
 // clients/web/js/auth.js
-// Модальные окна «Вход» и «Регистрация» (автономно, без Telegram-кодов)
+// Единое двухшаговое модальное окно «Вход / Регистрация» через ВКонтакте
 
 import { api } from './api.js';
 import { Modal, showToast } from './dialogs.js';
 
 let authSuccessCallback = null;
 let loginModalCtrl = null;
-let registerModalCtrl = null;
-let lookupDebounceTimer = null;
-let lastLookedUpValue = '';
-let nameEditedManually = false;
+let pendingRegistration = null; // { vk, access_code, vk_handle, vk_url, role }
+
+const EYE_OPEN_SVG = `<svg class="icon-svg icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+  <circle cx="12" cy="12" r="3"/>
+</svg>`;
+
+const EYE_OFF_SVG = `<svg class="icon-svg icon-eye-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+  <line x1="1" y1="1" x2="23" y2="23"/>
+</svg>`;
 
 export function setAuthSuccessHandler(fn) {
   authSuccessCallback = fn;
 }
 
 export function updateBotLinks(_botUsername) {
-  // Оставлено для обратной совместимости с app.js; ссылки на бота в модалках входа/регистрации больше не требуются.
+  // Оставлено для обратной совместимости с app.js.
 }
 
 function setInlineError(elementId, msg) {
@@ -31,15 +38,32 @@ function setInlineError(elementId, msg) {
   }
 }
 
-function setLookupHint(msg) {
-  const el = document.getElementById('reg-tg-lookup-hint');
-  if (!el) return;
-  if (msg) {
-    el.textContent = msg;
-    el.classList.remove('hidden');
+function resetPasswordToggle() {
+  const pwdInput = document.getElementById('login-password');
+  const toggleBtn = document.getElementById('login-password-toggle');
+  if (pwdInput) {
+    pwdInput.type = 'password';
+  }
+  if (toggleBtn) {
+    toggleBtn.classList.remove('active');
+    toggleBtn.setAttribute('aria-pressed', 'false');
+    toggleBtn.innerHTML = EYE_OPEN_SVG;
+  }
+}
+
+function setAuthStep(step) {
+  const step1 = document.getElementById('login-step-1');
+  const step2 = document.getElementById('login-step-2');
+  const titleEl = document.getElementById('login-modal-title');
+
+  if (step === 2) {
+    if (step1) step1.classList.add('hidden');
+    if (step2) step2.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = 'Завершение регистрации';
   } else {
-    el.textContent = '';
-    el.classList.add('hidden');
+    if (step2) step2.classList.add('hidden');
+    if (step1) step1.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = 'Вход / Регистрация';
   }
 }
 
@@ -48,45 +72,38 @@ function getLoginModalCtrl() {
     loginModalCtrl = new Modal('modal-login', {
       closeBtn: 'modal-login-close',
       onClose: () => {
+        pendingRegistration = null;
         setInlineError('login-form-error', '');
+        setInlineError('reg-form-error', '');
+        setAuthStep(1);
+        resetPasswordToggle();
       },
     });
   }
   return loginModalCtrl;
 }
 
-function getRegisterModalCtrl() {
-  if (!registerModalCtrl) {
-    registerModalCtrl = new Modal('modal-register', {
-      closeBtn: 'modal-register-close',
-      onClose: () => {
-        clearTimeout(lookupDebounceTimer);
-        lookupDebounceTimer = null;
-        lastLookedUpValue = '';
-        nameEditedManually = false;
-        setInlineError('reg-form-error', '');
-        setLookupHint('');
-      },
-    });
-  }
-  return registerModalCtrl;
-}
-
 export function openLoginModal() {
-  closeRegisterModal();
   const modalCtrl = getLoginModalCtrl();
   const modal = modalCtrl.getElement();
   if (!modal) return;
 
-  const form = document.getElementById('login-form');
-  if (form) form.reset();
+  pendingRegistration = null;
+  const loginForm = document.getElementById('login-form');
+  const regForm = document.getElementById('register-complete-form');
+  if (loginForm) loginForm.reset();
+  if (regForm) regForm.reset();
+
   setInlineError('login-form-error', '');
+  setInlineError('reg-form-error', '');
+  resetPasswordToggle();
+  setAuthStep(1);
 
   modalCtrl.open();
 
-  const firstInput = document.getElementById('login-telegram');
-  if (firstInput) {
-    setTimeout(() => firstInput.focus(), 50);
+  const vkInput = document.getElementById('login-vk');
+  if (vkInput) {
+    setTimeout(() => vkInput.focus(), 50);
   }
 }
 
@@ -94,154 +111,76 @@ export function closeLoginModal() {
   getLoginModalCtrl().close();
 }
 
-export function openRegisterModal(initialTelegram = '') {
-  closeLoginModal();
-  const modalCtrl = getRegisterModalCtrl();
-  const modal = modalCtrl.getElement();
-  if (!modal) return;
-
-  const form = document.getElementById('register-form');
-  if (form) form.reset();
-  lastLookedUpValue = '';
-  nameEditedManually = false;
-  setInlineError('reg-form-error', '');
-  setLookupHint('');
-
-  modalCtrl.open();
-
-  const tgInput = document.getElementById('reg-telegram');
-  if (tgInput) {
-    if (initialTelegram) {
-      tgInput.value = initialTelegram;
-      lookupTelegramAndSuggest(initialTelegram);
-    }
-    setTimeout(() => tgInput.focus(), 50);
+function togglePasswordVisibility(inputEl, btnEl) {
+  if (!inputEl) return;
+  const showPlain = inputEl.type === 'password';
+  inputEl.type = showPlain ? 'text' : 'password';
+  if (btnEl) {
+    btnEl.classList.toggle('active', showPlain);
+    btnEl.setAttribute('aria-pressed', showPlain ? 'true' : 'false');
+    btnEl.innerHTML = showPlain ? EYE_OFF_SVG : EYE_OPEN_SVG;
   }
 }
 
-export function closeRegisterModal() {
-  getRegisterModalCtrl().close();
+function formatRoleTitle(role) {
+  if (role === 'developer') return 'Разработчик';
+  if (role === 'biologist') return 'Биолог';
+  return role || '';
 }
 
-function splitRecommendedName(recommended) {
-  const cleaned = (recommended || '').trim();
-  if (!cleaned) return { first: '', last: '' };
-  const idx = cleaned.indexOf(' ');
-  if (idx === -1) return { first: cleaned, last: '' };
-  return {
-    first: cleaned.slice(0, idx).trim(),
-    last: cleaned.slice(idx + 1).trim(),
-  };
-}
-
-async function lookupTelegramAndSuggest(rawValue) {
-  const val = (rawValue || '').trim();
-  if (!val) {
-    lastLookedUpValue = '';
-    setLookupHint('');
-    return;
-  }
-  if (val === lastLookedUpValue) return;
-  lastLookedUpValue = val;
-
-  try {
-    const res = await api.telegramLookup(val);
-    const currentTg = (document.getElementById('reg-telegram')?.value || '').trim();
-    if (currentTg !== val) return;
-
-    if (res && res.found) {
-      const fnInput = document.getElementById('reg-first-name');
-      const lnInput = document.getElementById('reg-last-name');
-      const fallback = splitRecommendedName(res.recommended_name);
-      const suggestedFirst = (res.first_name || fallback.first || '').trim();
-      const suggestedLast = (res.last_name || fallback.last || '').trim();
-
-      const canOverwrite =
-        !nameEditedManually ||
-        (!(fnInput?.value || '').trim() && !(lnInput?.value || '').trim());
-
-      if (canOverwrite) {
-        if (fnInput && suggestedFirst) fnInput.value = suggestedFirst;
-        if (lnInput && suggestedLast) lnInput.value = suggestedLast;
-      }
-      setLookupHint('Найдено в базе: имя и фамилия подставлены (можно изменить)');
-    } else {
-      setLookupHint('');
-    }
-  } catch (_) {
-    // При сетевой ошибке не мешаем ручному вводу
-  }
-}
-
-async function handleRegisterFormSubmit(e) {
-  if (e) e.preventDefault();
-  setInlineError('reg-form-error', '');
-
-  const tgInput = document.getElementById('reg-telegram');
-  const fnInput = document.getElementById('reg-first-name');
-  const lnInput = document.getElementById('reg-last-name');
-  const codeInput = document.getElementById('reg-access-code');
-  const btn = document.getElementById('reg-submit-btn');
-
-  const telegram = tgInput ? tgInput.value.trim() : '';
-  const firstName = fnInput ? fnInput.value.trim() : '';
-  const lastName = lnInput ? lnInput.value.trim() : '';
-  const accessCode = codeInput ? codeInput.value.trim() : '';
-
-  if (!firstName) {
-    setInlineError('reg-form-error', 'Введите ваше Имя');
-    return;
-  }
-  if (!accessCode) {
-    setInlineError('reg-form-error', 'Введите код приглашения биолога или пароль доступа');
-    return;
-  }
-
-  const fullName = [firstName, lastName].filter(Boolean).join(' ');
-
-  if (btn) btn.disabled = true;
-  try {
-    const res = await api.registerComplete({
-      telegram: telegram || null,
-      first_name: firstName,
-      last_name: lastName || null,
-      full_name: fullName,
-      access_code: accessCode,
-    });
-
-    closeRegisterModal();
-    showToast(`Добро пожаловать, ${res.login || fullName}!`);
-    if (typeof authSuccessCallback === 'function') {
-      authSuccessCallback(res);
-    }
-  } catch (err) {
-    setInlineError('reg-form-error', err.message || 'Ошибка завершения регистрации');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function handleLoginFormSubmit(e) {
+async function handleContinueSubmit(e) {
   if (e) e.preventDefault();
   setInlineError('login-form-error', '');
 
-  const tgInput = document.getElementById('login-telegram');
-  const pwdInput = document.getElementById('login-password') || document.getElementById('login-code');
+  const vkInput = document.getElementById('login-vk');
+  const pwdInput = document.getElementById('login-password');
   const btn = document.getElementById('login-submit-btn');
 
-  const telegram = tgInput ? tgInput.value.trim() : '';
+  const vk = vkInput ? vkInput.value.trim() : '';
   const accessCode = pwdInput ? pwdInput.value.trim() : '';
 
-  if (!telegram || !accessCode) {
-    setInlineError('login-form-error', 'Заполните Telegram и код доступа');
+  if (!vk || !accessCode) {
+    setInlineError('login-form-error', 'Укажите ссылку/ID ВКонтакте и пароль или инвайт-код');
     return;
   }
 
   if (btn) btn.disabled = true;
   try {
-    const res = await api.login({ telegram, code: accessCode, password: accessCode });
+    const res = await api.webContinue({ vk, access_code: accessCode });
+    if (res && res.status === 'needs_registration') {
+      pendingRegistration = {
+        vk,
+        access_code: accessCode,
+        vk_handle: res.vk_handle || vk,
+        vk_url: res.vk_url || '#',
+        role: res.role || 'biologist',
+      };
+
+      const vkLink = document.getElementById('reg-vk-link');
+      const roleHint = document.getElementById('reg-role-hint');
+      const fnInput = document.getElementById('reg-first-name');
+      const lnInput = document.getElementById('reg-last-name');
+
+      if (vkLink) {
+        vkLink.textContent = pendingRegistration.vk_handle;
+        vkLink.href = pendingRegistration.vk_url;
+      }
+      if (roleHint) {
+        roleHint.textContent = formatRoleTitle(pendingRegistration.role);
+      }
+      if (fnInput) fnInput.value = res.first_name || '';
+      if (lnInput) lnInput.value = res.last_name || '';
+
+      setInlineError('reg-form-error', '');
+      setAuthStep(2);
+      if (fnInput) {
+        setTimeout(() => fnInput.focus(), 50);
+      }
+      return;
+    }
+
     closeLoginModal();
-    showToast(`Успешный вход: ${res.login || telegram}`);
+    showToast(`Успешный вход: ${(res && res.login) || (res && res.vk_handle) || vk}`);
     if (typeof authSuccessCallback === 'function') {
       authSuccessCallback(res);
     }
@@ -252,12 +191,52 @@ async function handleLoginFormSubmit(e) {
   }
 }
 
-function togglePasswordVisibility(inputEl, btnEl) {
-  if (!inputEl) return;
-  const isPass = inputEl.type === 'password';
-  inputEl.type = isPass ? 'text' : 'password';
-  if (btnEl) {
-    btnEl.classList.toggle('active', isPass);
+async function handleRegisterCompleteSubmit(e) {
+  if (e) e.preventDefault();
+  setInlineError('reg-form-error', '');
+
+  if (!pendingRegistration) {
+    setAuthStep(1);
+    return;
+  }
+
+  const fnInput = document.getElementById('reg-first-name');
+  const lnInput = document.getElementById('reg-last-name');
+  const btn = document.getElementById('reg-submit-btn');
+
+  const firstName = fnInput ? fnInput.value.trim() : '';
+  const lastName = lnInput ? lnInput.value.trim() : '';
+
+  if (!firstName) {
+    setInlineError('reg-form-error', 'Введите ваше Имя');
+    return;
+  }
+
+  const fullName = [firstName, lastName].filter(Boolean).join(' ');
+  if (fullName.length > 64) {
+    setInlineError('reg-form-error', 'Имя и фамилия не должны превышать 64 символа');
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api.registerComplete({
+      vk: pendingRegistration.vk,
+      first_name: firstName,
+      last_name: lastName || null,
+      full_name: fullName,
+      access_code: pendingRegistration.access_code,
+    });
+
+    closeLoginModal();
+    showToast(`Добро пожаловать, ${(res && res.login) || fullName}!`);
+    if (typeof authSuccessCallback === 'function') {
+      authSuccessCallback(res);
+    }
+  } catch (err) {
+    setInlineError('reg-form-error', err.message || 'Ошибка завершения регистрации');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -267,69 +246,27 @@ export function initAuth() {
     headerLoginBtn.addEventListener('click', openLoginModal);
   }
 
-  const switchRegBtn = document.getElementById('login-switch-to-reg');
-  if (switchRegBtn) {
-    switchRegBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const loginTg = document.getElementById('login-telegram');
-      const val = loginTg ? loginTg.value.trim() : '';
-      openRegisterModal(val);
-    });
-  }
-
-  const linkToLogin = document.getElementById('link-to-login');
-  if (linkToLogin) {
-    linkToLogin.addEventListener('click', (e) => {
-      e.preventDefault();
-      closeRegisterModal();
-      openLoginModal();
-    });
-  }
-
   getLoginModalCtrl().bind();
-  getRegisterModalCtrl().bind();
 
   const loginForm = document.getElementById('login-form');
   if (loginForm) {
-    loginForm.addEventListener('submit', handleLoginFormSubmit);
+    loginForm.addEventListener('submit', handleContinueSubmit);
   }
 
-  const registerForm = document.getElementById('register-form');
-  if (registerForm) {
-    registerForm.addEventListener('submit', handleRegisterFormSubmit);
+  const registerCompleteForm = document.getElementById('register-complete-form');
+  if (registerCompleteForm) {
+    registerCompleteForm.addEventListener('submit', handleRegisterCompleteSubmit);
   }
 
-  const regTgInput = document.getElementById('reg-telegram');
-  if (regTgInput) {
-    regTgInput.addEventListener('blur', () => {
-      clearTimeout(lookupDebounceTimer);
-      lookupTelegramAndSuggest(regTgInput.value);
-    });
-    regTgInput.addEventListener('input', () => {
-      clearTimeout(lookupDebounceTimer);
-      const val = regTgInput.value.trim();
-      if (!val) {
-        lastLookedUpValue = '';
-        setLookupHint('');
-        return;
-      }
-      lookupDebounceTimer = setTimeout(() => {
-        lookupTelegramAndSuggest(val);
-      }, 350);
+  const backBtn = document.getElementById('reg-back-btn');
+  if (backBtn) {
+    backBtn.addEventListener('click', () => {
+      setInlineError('reg-form-error', '');
+      setAuthStep(1);
     });
   }
 
-  const regFirstInput = document.getElementById('reg-first-name');
-  const regLastInput = document.getElementById('reg-last-name');
-  for (const el of [regFirstInput, regLastInput]) {
-    if (el) {
-      el.addEventListener('input', () => {
-        nameEditedManually = true;
-      });
-    }
-  }
-
-  const toggleLoginPwd = document.getElementById('toggle-login-password');
+  const toggleLoginPwd = document.getElementById('login-password-toggle');
   const loginPwdInput = document.getElementById('login-password');
   if (toggleLoginPwd && loginPwdInput) {
     toggleLoginPwd.addEventListener('click', () =>

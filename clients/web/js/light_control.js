@@ -30,14 +30,23 @@ export function setLightChangedHandler(fn) {
   onLightChangedCallback = fn;
 }
 
+function canUseLightControl() {
+  return currentRole === 'biologist' || currentRole === 'developer';
+}
+
 export function updateLightRole(role) {
   currentRole = role || 'guest';
   const btn = document.getElementById('btn-light-menu');
+  const allowed = canUseLightControl();
   if (btn) {
-    btn.classList.toggle('hidden', currentRole !== 'developer');
+    btn.classList.toggle('hidden', !allowed);
   }
-  if (currentRole !== 'developer') {
+  if (!allowed) {
     closeLightControlModal();
+  }
+  const modal = document.getElementById('modal-light-control');
+  if (modal && !modal.classList.contains('hidden')) {
+    refreshRelaysState();
   }
 }
 
@@ -172,6 +181,7 @@ function renderRelaysState(relaysData) {
     flashLabel.textContent = formatGlobalModeSub(flashMode, true);
   }
 
+  const isDeveloper = currentRole === 'developer';
   if (relaysData && relaysData.capture_delay_sec !== undefined && delayInput) {
     const delayVal = Number(relaysData.capture_delay_sec);
     if (Number.isFinite(delayVal)) {
@@ -179,6 +189,12 @@ function renderRelaysState(relaysData) {
       updatePresetHighlight(delayVal);
     }
   }
+  if (delayInput) {
+    delayInput.disabled = !isDeveloper;
+  }
+  document.querySelectorAll('.light-delay-preset').forEach((presetBtn) => {
+    presetBtn.disabled = !isDeveloper;
+  });
 
   if (summaryEl) {
     summaryEl.textContent =
@@ -229,7 +245,7 @@ async function refreshRelaysState() {
 }
 
 export async function openLightControlModal() {
-  if (currentRole !== 'developer') return;
+  if (!canUseLightControl()) return;
   const modalCtrl = getLightModalCtrl();
   const modal = modalCtrl.getElement();
   if (!modal) return;
@@ -371,6 +387,7 @@ async function handleRelayTestClick() {
 }
 
 async function applyDelayChange(rawVal) {
+  if (currentRole !== 'developer') return;
   const num = Number(String(rawVal).replace(',', '.'));
   if (!Number.isFinite(num) || num < 0 || num > 30) {
     showLightError('Задержка прогрева должна быть от 0 до 30 с');

@@ -56,13 +56,29 @@ body.modal-open {
   position: sticky;
   top: 0;
   z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 24px;
+  padding: 12px 0;
   margin: 0 0 16px 0;
   border-radius: 0 0 16px 16px;
   border-top: none;
+}
+
+.header-inner {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.header-burger-btn {
+  display: none;
+}
+
+.mobile-nav-drawer {
+  display: none;
 }
 
 .header-left {
@@ -587,6 +603,12 @@ button {
   font-weight: 600;
 }
 
+.seg-btn.disabled,
+.seg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 /* ==================== ГАЛЕРЕЯ И ПЛЕЕР ==================== */
 
 .gallery-header-controls {
@@ -839,9 +861,12 @@ button {
 .btn-icon.hidden,
 .segmented-control.hidden,
 .modal-backdrop.hidden,
+.auth-step.hidden,
 .reg-step.hidden,
-#modal-register.hidden,
 .server-offline-banner.hidden,
+.climate-esp-offline-banner.hidden,
+.mobile-nav-drawer.hidden,
+.rpi-mock-interval-section.hidden,
 .logout-confirm-inline.hidden,
 .form-error-inline.hidden,
 .fps-warning.hidden,
@@ -3482,12 +3507,218 @@ button {
   display: block;
 }
 
+/* ==================== ЭТАП 17: ВК-ВХОД, БД, ОФЛАЙН ESP, МОК-ИНТЕРВАЛ И МОБИЛЬНЫЙ БУРГЕР ==================== */
+
+#modal-confirm,
+#modal-error {
+  z-index: 1200;
+}
+
+.reg-vk-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  font-size: 0.9rem;
+}
+
+.reg-vk-preview-label {
+  color: var(--text-muted);
+}
+
+.climate-esp-offline-banner {
+  background: rgba(24, 15, 20, 0.95);
+  border: 1px solid #ef4444;
+  color: #fca5a5;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.15);
+}
+
+.rpi-mock-interval-section {
+  margin: 14px 0 18px 0;
+  padding: 14px;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: 12px;
+}
+
+.rpi-mock-interval-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rpi-mock-interval-row .form-input {
+  flex: 1;
+}
+
+.db-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.db-maintenance-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.db-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.db-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+}
+
+.db-meta-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.db-meta-value {
+  font-size: 0.88rem;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+.db-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.db-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+}
+
+.db-stat-card-wide {
+  grid-column: 1 / -1;
+}
+
+.db-stat-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.db-stat-value {
+  font-size: 1rem;
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.db-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.db-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 10px 14px;
+  gap: 2px;
+  height: auto;
+}
+
+.db-action-title {
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+
+.db-action-desc {
+  font-size: 0.78rem;
+  opacity: 0.82;
+  font-weight: 400;
+}
+
 /* Адаптивность от 360 px */
+@media (max-width: 768px) {
+  .header-desktop-only {
+    display: none !important;
+  }
+
+  .header-burger-btn {
+    display: inline-flex;
+  }
+
+  .mobile-nav-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px 14px 16px;
+    margin-top: 8px;
+    border-top: 1px solid var(--panel-border);
+  }
+
+  .mobile-nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--secondary-bg);
+    border: 1px solid var(--panel-border);
+    color: var(--text-main);
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .mobile-nav-item:hover {
+    background: var(--secondary-hover);
+    color: var(--primary-accent);
+  }
+
+  .mobile-nav-item.mobile-nav-danger {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fca5a5;
+  }
+
+  .mobile-nav-item.hidden {
+    display: none !important;
+  }
+}
+
 @media (max-width: 720px) {
   .climate-metrics-grid,
   .climate-devices-grid,
   .climate-forms-grid,
-  .climate-charts-grid {
+  .climate-charts-grid,
+  .db-meta-grid,
+  .db-stats-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -3524,7 +3755,10 @@ button {
 
 @media (max-width: 600px) {
   .app-header {
-    padding: 10px 14px;
+    padding: 10px 0;
+  }
+  .header-inner {
+    padding: 0 14px;
   }
   .header-logo {
     gap: 8px;

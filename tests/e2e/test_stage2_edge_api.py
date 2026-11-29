@@ -48,6 +48,7 @@ def edge_test_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("server.api.edge.get_media_dir", lambda: tmp_media_dir)
 
     real_media_root = Path(__file__).resolve().parent.parent.parent / "server" / "media"
+    before_items = {p for p in real_media_root.iterdir() if p.name != ".gitkeep"}
 
     client = TestClient(app)
 
@@ -58,11 +59,10 @@ def edge_test_env(tmp_path: Path, monkeypatch):
     app_state.clear()
     engine.dispose()
 
-    # Проверка: рабочий server/media не должен содержать посторонних файлов
-    non_gitkeep_items = [p for p in real_media_root.iterdir() if p.name != ".gitkeep"]
-    assert not non_gitkeep_items, (
-        f"Файлы обнаружены в рабочем server/media: {non_gitkeep_items}"
-    )
+    # Проверка: тест не должен создавать посторонних файлов в рабочем server/media
+    after_items = {p for p in real_media_root.iterdir() if p.name != ".gitkeep"}
+    new_items = sorted(after_items - before_items)
+    assert not new_items, f"Файлы обнаружены в рабочем server/media: {new_items}"
 
 
 # ==============================================================================

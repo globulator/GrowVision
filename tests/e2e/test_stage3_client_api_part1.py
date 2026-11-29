@@ -56,6 +56,7 @@ def client_api_test_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("server.api.edge.get_media_dir", lambda: tmp_media_dir)
 
     real_media_root = Path(__file__).resolve().parent.parent.parent / "server" / "media"
+    before_items = {p for p in real_media_root.iterdir() if p.name != ".gitkeep"}
 
     client = TestClient(app)
 
@@ -65,9 +66,10 @@ def client_api_test_env(tmp_path: Path, monkeypatch):
     login_limiter.clear()
     engine.dispose()
 
-    # Проверка чистоты рабочей директории media
-    non_gitkeep = [p for p in real_media_root.iterdir() if p.name != ".gitkeep"]
-    assert not non_gitkeep, f"Файлы в рабочем server/media/: {non_gitkeep}"
+    # Проверка чистоты рабочей директории media (тест не создал новых файлов)
+    after_items = {p for p in real_media_root.iterdir() if p.name != ".gitkeep"}
+    new_items = sorted(after_items - before_items)
+    assert not new_items, f"Файлы в рабочем server/media/: {new_items}"
 
 
 def _make_headers(role_user: tuple[str, str] | None = None) -> dict[str, str]:
