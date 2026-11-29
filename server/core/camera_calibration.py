@@ -26,12 +26,88 @@ from server.db.database import upsert_system_setting
 from server.db.models import Camera, EdgeCommand, Installation, SystemSetting
 
 
-def _default_normalize_seg_mode(raw_val: Any) -> str:
-    """Нормализует режим сегментации по умолчанию к 'auto', 'onnx' или 'hsv'."""
+def _default_normalize_seg_mode(raw_val: Any, *, onnx_available: bool = False) -> str:
+    """Разрешает режим сегментации в конкретный 'onnx' или 'hsv' (без 'auto')."""
     val = str(raw_val or "auto").strip().lower()
-    if val in ("onnx", "hsv"):
-        return val
-    return "auto"
+    if val == "onnx":
+        return "onnx" if onnx_available else "hsv"
+    if val == "hsv":
+        return "hsv"
+    return "onnx" if onnx_available else "hsv"
+
+
+def get_segmentation_capabilities(db: Session) -> dict[str, Any]:
+    """Читает доступные режимы сегментации Edge-агента из SystemSetting."""
+    cap_setting = (
+        db.query(SystemSetting)
+        .filter(SystemSetting.key == "rpi_segmentation_capabilities")
+        .first()
+    )
+    raw_caps: dict[str, Any] | None = None
+    if cap_setting and cap_setting.value:
+        with contextlib.suppress(Exception):
+            parsed = json.loads(cap_setting.value)
+            if isinstance(parsed, dict):
+                raw_caps = parsed
+
+    if raw_caps is None:
+        telem_setting = (
+            db.query(SystemSetting)
+            .filter(SystemSetting.key == "rpi_last_telemetry")
+            .first()
+        )
+        if telem_setting and telem_setting.value:
+            with contextlib.suppress(Exception):
+                telem = json.loads(telem_setting.value)
+                if isinstance(telem, dict) and isinstance(telem.get("software"), dict):
+                    raw_caps = telem["software"]
+
+    if not raw_caps:
+        return {
+            "available_segmentation_modes": ["hsv"],
+            "onnx_available": False,
+            "onnx_unavailable_reason": None,
+        }
+
+    raw_modes = raw_caps.get("available_segmentation_modes")
+    avail_modes = (
+        [str(m).lower() for m in raw_modes if str(m).lower() in ("onnx", "hsv")]
+        if isinstance(raw_modes, list)
+        else []
+    )
+    if "hsv" not in avail_modes:
+        avail_modes.append("hsv")
+
+    onnx_available = bool(raw_caps.get("onnx_available")) and ("onnx" in avail_modes)
+    if not onnx_available:
+        avail_modes = ["hsv"]
+    else:
+        avail_modes = ["onnx", "hsv"]
+
+    reason = raw_caps.get("onnx_unavailable_reason")
+    return {
+        "available_segmentation_modes": avail_modes,
+        "onnx_available": onnx_available,
+        "onnx_unavailable_reason": None
+        if onnx_available
+        else (str(reason) if reason else None),
+    }
+
+
+def _call_normalize_seg(
+    normalize_seg_fn: Callable[..., str],
+    raw_val: Any,
+    *,
+    onnx_available: bool,
+) -> str:
+    """Вызывает функцию нормализации режима с поддержкой keyword onnx_available."""
+    try:
+        res = normalize_seg_fn(raw_val, onnx_available=onnx_available)
+    except TypeError:
+        res = normalize_seg_fn(raw_val)
+    if res not in ("onnx", "hsv"):
+        return _default_normalize_seg_mode(res, onnx_available=onnx_available)
+    return res
 
 
 class CameraCalibrationService:
@@ -481,12 +557,18 @@ class CameraCalibrationService:
                 if isinstance(parsed_rgb, dict):
                     rgb = clamp_rgb_dict(parsed_rgb)
 
+        seg_caps = get_segmentation_capabilities(db)
+        onnx_available = bool(seg_caps["onnx_available"])
         seg_setting = (
             db.query(SystemSetting)
             .filter(SystemSetting.key == f"camera_seg_mode_{cam.hardware_id}")
             .first()
         )
-        segmentation_mode = normalize_seg_fn(seg_setting.value if seg_setting else None)
+        segmentation_mode = _call_normalize_seg(
+            normalize_seg_fn,
+            seg_setting.value if seg_setting else None,
+            onnx_available=onnx_available,
+        )
 
         cur_fmt, cur_res = cls.resolve_camera_format_and_resolution(
             db, cam.hardware_id, formats=formats
@@ -499,6 +581,9 @@ class CameraCalibrationService:
             "controls": controls,
             "rgb": rgb,
             "segmentation_mode": segmentation_mode,
+            "available_segmentation_modes": seg_caps["available_segmentation_modes"],
+            "onnx_available": onnx_available,
+            "onnx_unavailable_reason": seg_caps["onnx_unavailable_reason"],
             "current_format": cur_fmt,
             "current_resolution": cur_res,
         }
@@ -526,23 +611,43 @@ class CameraCalibrationService:
             if active_session:
                 active_session.resolution = resolution
 
+        seg_caps = get_segmentation_capabilities(db)
+        onnx_available = bool(seg_caps["onnx_available"])
         saved_seg_mode: str
         if segmentation_mode is not None:
-            saved_seg_mode = normalize_seg_fn(segmentation_mode)
+            raw_req = str(segmentation_mode).strip().lower()
+            if raw_req == "onnx" and not onnx_available:
+                reason = seg_caps.get("onnx_unavailable_reason")
+                detail = (
+                    f"ONNX недоступен на Edge-агенте: {reason}"
+                    if reason
+                    else "ONNX недоступен на Edge-агенте"
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=detail,
+                )
+            saved_seg_mode = _call_normalize_seg(
+                normalize_seg_fn, raw_req, onnx_available=onnx_available
+            )
             upsert_system_setting(
                 db, f"camera_seg_mode_{cam.hardware_id}", saved_seg_mode, now
             )
             active_session = live_manager.get(cam.hardware_id)
             if active_session:
-                active_session.set_segmentation_mode(saved_seg_mode)
+                active_session.set_segmentation_mode(
+                    saved_seg_mode, onnx_available=onnx_available
+                )
         else:
             existing_seg_setting = (
                 db.query(SystemSetting)
                 .filter(SystemSetting.key == f"camera_seg_mode_{cam.hardware_id}")
                 .first()
             )
-            saved_seg_mode = normalize_seg_fn(
-                existing_seg_setting.value if existing_seg_setting else None
+            saved_seg_mode = _call_normalize_seg(
+                normalize_seg_fn,
+                existing_seg_setting.value if existing_seg_setting else None,
+                onnx_available=onnx_available,
             )
 
         clamped_rgb: dict[str, float]
@@ -679,6 +784,7 @@ persist_camera_controls_profile = camera_calibration_service.persist_controls_pr
 __all__ = [
     "CameraCalibrationService",
     "camera_calibration_service",
+    "get_segmentation_capabilities",
     "is_real_cameras_mode",
     "load_camera_profiles_map",
     "persist_camera_controls_profile",

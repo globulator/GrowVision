@@ -1,10 +1,14 @@
-"""Сервис аутентификации, инвайт-кодов, контактов Telegram и управления сессиями."""
+"""Сервис аутентификации, инвайт-кодов, профилей ВК/Telegram и управления сессиями."""
 
+import html
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -19,6 +23,35 @@ from server.schemas.auth import (
 )
 
 _INVITE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+_VK_HOSTS = {
+    "vk.com",
+    "m.vk.com",
+    "www.vk.com",
+    "vk.ru",
+    "m.vk.ru",
+    "www.vk.ru",
+}
+_VK_HANDLE_RE = re.compile(r"^[a-z0-9_.]{1,64}$")
+_VK_DELETED_MARKERS = (
+    "страница не найдена",
+    "страница удалена",
+    "пользователь удалён",
+    "пользователь удален",
+    "page not found",
+    "404 not found",
+    "this page is not available",
+    "profile_deleted",
+)
+_VK_GENERIC_TITLES = {
+    "",
+    "вконтакте",
+    "vk",
+    "добро пожаловать",
+    "вход",
+    "регистрация",
+    "ошибка",
+    "404",
+}
 
 
 def _split_full_name(full_name: str | None) -> tuple[str | None, str | None]:
@@ -123,9 +156,172 @@ class AuthService:
                 username = cls.get_telegram_username_map([user], db).get(tid)
         return cls.build_telegram_url(username, tid)
 
+    @staticmethod
+    def extract_vk_info(
+        client_type: str, external_id: str | None
+    ) -> tuple[str | None, str | None]:
+        """Извлекает (vk_handle, vk_url) из external_id формата 'vk:@handle'."""
+        if client_type != "web" or not external_id:
+            return None, None
+        ext = external_id.strip()
+        if not ext.startswith("vk:@") or len(ext) <= 4:
+            return None, None
+        vk_handle = ext[3:].lower()
+        clean = vk_handle.lstrip("@")
+        if not clean:
+            return None, None
+        return vk_handle, f"https://vk.com/{clean}"
+
+    @staticmethod
+    def normalize_vk_input(raw_vk: str) -> tuple[str, str]:
+        """Нормализует ввод ВК (URL, @handle, handle, id123 или число) в (@handle, https://vk.com/handle)."""
+        val = (raw_vk or "").strip()
+        if not val or any(ch.isspace() for ch in val):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Невалидный формат профиля ВКонтакте",
+            )
+
+        clean = val
+        lower_val = val.lower()
+        is_url_like = (
+            "://" in val
+            or any(lower_val.startswith(f"{host}/") for host in _VK_HOSTS)
+            or lower_val in _VK_HOSTS
+        )
+        if is_url_like:
+            url_to_parse = val if "://" in val else f"https://{val}"
+            parsed = urlsplit(url_to_parse)
+            host = (parsed.hostname or "").lower()
+            if host not in _VK_HOSTS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Невалидная ссылка ВКонтакте",
+                )
+            path_segments = [seg for seg in parsed.path.split("/") if seg]
+            if not path_segments:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Укажите страницу пользователя ВКонтакте",
+                )
+            clean = path_segments[0]
+
+        clean = clean.removeprefix("@")
+        if clean.isdigit():
+            clean = f"id{clean}"
+
+        clean = clean.lower()
+        if (
+            not _VK_HANDLE_RE.match(clean)
+            or ".." in clean
+            or clean.startswith(".")
+            or clean.endswith(".")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Невалидный формат профиля ВКонтакте",
+            )
+
+        vk_handle = f"@{clean}"
+        vk_url = f"https://vk.com/{clean}"
+        return vk_handle, vk_url
+
+    @staticmethod
+    def fetch_vk_profile(vk_handle: str) -> tuple[str | None, str | None]:
+        """Проверяет существование страницы ВК и извлекает (first_name, last_name)."""
+        clean = vk_handle.lstrip("@").strip().lower()
+        if not clean:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Страница ВКонтакте не найдена",
+            )
+        url = f"https://vk.com/{clean}"
+        try:
+            resp = httpx.get(
+                url,
+                timeout=4.0,
+                follow_redirects=True,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                    ),
+                    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Страница ВКонтакте не найдена",
+            ) from exc
+
+        if resp.status_code in (404, 410) or resp.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Страница ВКонтакте не найдена",
+            )
+
+        body = resp.text or ""
+        lower_body = body.lower()
+        if any(marker in lower_body for marker in _VK_DELETED_MARKERS):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Страница ВКонтакте не найдена",
+            )
+
+        raw_title: str | None = None
+        og_match = re.search(
+            r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']*)["\']',
+            body,
+            flags=re.IGNORECASE,
+        ) or re.search(
+            r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+property=["\']og:title["\']',
+            body,
+            flags=re.IGNORECASE,
+        )
+        if og_match:
+            raw_title = og_match.group(1)
+        else:
+            title_match = re.search(
+                r"<title[^>]*>(.*?)</title>", body, flags=re.IGNORECASE | re.DOTALL
+            )
+            if title_match:
+                raw_title = title_match.group(1)
+
+        if raw_title is None:
+            return None, None
+
+        cleaned = html.unescape(raw_title).strip()
+        cleaned = re.sub(
+            r"\s*[|\-—]\s*(ВКонтакте|VK)\s*$", "", cleaned, flags=re.IGNORECASE
+        ).strip()
+        if cleaned.lower() in _VK_GENERIC_TITLES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Страница ВКонтакте не найдена",
+            )
+
+        return _split_full_name(cleaned)
+
     @classmethod
     def build_me_response(cls, user: User, db: Session) -> MeResponse:
         """Собирает ответ профиля текущей сессии."""
+        vk_handle, vk_url = cls.extract_vk_info(user.client_type, user.external_id)
+        if vk_handle is not None:
+            return MeResponse(
+                id=user.id,
+                login=user.login,
+                role=user.role,
+                client_type=user.client_type,
+                external_id=user.external_id,
+                telegram_username=None,
+                telegram_url=None,
+                vk_handle=vk_handle,
+                vk_url=vk_url,
+                authorized_at=format_utc_z(user.authorized_at) or "",
+                last_active_at=format_utc_z(user.last_active_at) or "",
+            )
+
         tg_usernames = cls.get_telegram_username_map([user], db)
         tid = cls.extract_numeric_tg_id(user.client_type, user.external_id)
         username = cls.extract_tg_username_from_external_id(
@@ -139,6 +335,8 @@ class AuthService:
             external_id=user.external_id,
             telegram_username=username,
             telegram_url=cls.build_telegram_url(username, tid),
+            vk_handle=None,
+            vk_url=None,
             authorized_at=format_utc_z(user.authorized_at) or "",
             last_active_at=format_utc_z(user.last_active_at) or "",
         )
@@ -151,6 +349,25 @@ class AuthService:
         tg_usernames: dict[int, str],
     ) -> SessionInfo:
         """Собирает элемент списка сессий для разработчика."""
+        vk_handle, vk_url = cls.extract_vk_info(user.client_type, user.external_id)
+        if vk_handle is not None:
+            return SessionInfo(
+                id=user.id,
+                client_type=user.client_type,
+                external_id=user.external_id,
+                login=user.login,
+                role=user.role,
+                is_active=user.is_active,
+                authorized_at=format_utc_z(user.authorized_at) or "",
+                last_active_at=format_utc_z(user.last_active_at) or "",
+                logged_out_at=format_utc_z(user.logged_out_at),
+                telegram_username=None,
+                telegram_url=None,
+                vk_handle=vk_handle,
+                vk_url=vk_url,
+                is_current=user.id == current_user_id,
+            )
+
         tid = cls.extract_numeric_tg_id(user.client_type, user.external_id)
         username = cls.extract_tg_username_from_external_id(
             user.client_type, user.external_id
@@ -167,6 +384,8 @@ class AuthService:
             logged_out_at=format_utc_z(user.logged_out_at),
             telegram_username=username,
             telegram_url=cls.build_telegram_url(username, tid),
+            vk_handle=None,
+            vk_url=None,
             is_current=user.id == current_user_id,
         )
 
@@ -437,6 +656,118 @@ class AuthService:
                 detail="Этот Telegram уже привязан к другому аккаунту",
             )
 
+    @staticmethod
+    def ensure_no_vk_conflict(
+        db: Session,
+        vk_handle: str,
+        exclude_user_id: int | None = None,
+    ) -> None:
+        """Проверяет, что профиль ВК не привязан к другому web-аккаунту."""
+        query = db.query(User).filter(
+            User.client_type == "web",
+            User.external_id == f"vk:{vk_handle}",
+        )
+        if exclude_user_id is not None:
+            query = query.filter(User.id != exclude_user_id)
+        existing = query.first()
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Этот профиль ВКонтакте уже привязан к другому аккаунту",
+            )
+
+    @classmethod
+    def resolve_web_access_code(
+        cls,
+        db: Session,
+        access_code_raw: str,
+        settings: Settings | None = None,
+        now: datetime | None = None,
+        *,
+        error_status: int = status.HTTP_401_UNAUTHORIZED,
+    ) -> tuple[str, InviteCode | None]:
+        """Проверяет код доступа (DEVELOPER_PASSWORD, BIOLOGIST_PASSWORD или InviteCode)."""
+        cfg = settings or get_settings()
+        check_now = now or datetime.now(UTC)
+        access_code = access_code_raw.strip()
+        code_bytes = access_code.encode("utf-8")
+
+        if cfg.developer_password and secrets.compare_digest(
+            code_bytes, cfg.developer_password.encode("utf-8")
+        ):
+            return "developer", None
+        if cfg.biologist_password and secrets.compare_digest(
+            code_bytes, cfg.biologist_password.encode("utf-8")
+        ):
+            return "biologist", None
+
+        matched_invite = cls.find_active_invite(db, access_code, now=check_now)
+        if matched_invite:
+            return (matched_invite.role or "biologist"), matched_invite
+
+        raise HTTPException(
+            status_code=error_status,
+            detail="Неверный или просроченный код приглашения / пароль доступа",
+        )
+
+    @classmethod
+    def continue_web_auth(
+        cls,
+        db: Session,
+        vk_raw: str,
+        access_code_raw: str,
+        settings: Settings | None = None,
+    ) -> tuple[User | None, dict[str, Any]]:
+        """Шаг 1 единого сценария входа/регистрации Web через ВК."""
+        now = datetime.now(UTC)
+        role, matched_invite = cls.resolve_web_access_code(
+            db,
+            access_code_raw,
+            settings=settings,
+            now=now,
+            error_status=status.HTTP_401_UNAUTHORIZED,
+        )
+        vk_handle, vk_url = cls.normalize_vk_input(vk_raw)
+
+        user = (
+            db.query(User)
+            .filter(
+                User.client_type == "web",
+                User.external_id == f"vk:{vk_handle}",
+            )
+            .first()
+        )
+        if user is not None:
+            user.role = role
+            user.is_active = True
+            user.last_active_at = now
+            user.logged_out_at = None
+            if matched_invite:
+                matched_invite.used_at = now
+                matched_invite.used_by_user_id = user.id
+            db.commit()
+            db.refresh(user)
+            return user, {
+                "status": "ok",
+                "action": "login",
+                "role": user.role,
+                "login": user.login,
+                "vk_handle": vk_handle,
+                "vk_url": vk_url,
+            }
+
+        # Новый пользователь: инвайт НЕ сжигаем, проверяем страницу ВК и возвращаем имя/фамилию
+        fn, ln = cls.fetch_vk_profile(vk_handle)
+        return None, {
+            "status": "needs_registration",
+            "action": "register",
+            "role": role,
+            "vk_handle": vk_handle,
+            "vk_url": vk_url,
+            "first_name": fn,
+            "last_name": ln,
+        }
+
     @classmethod
     def complete_web_registration(
         cls,
@@ -446,27 +777,17 @@ class AuthService:
         full_name_raw: str,
         access_code_raw: str,
         settings: Settings | None = None,
+        vk_raw: str | None = None,
     ) -> tuple[User, str, str]:
-        """Регистрация web-пользователя в 1 шаг без подтверждения кодом через Telegram."""
+        """Регистрация web-пользователя в 1 шаг (через ВК или Telegram)."""
         now = datetime.now(UTC)
-        cfg = settings or get_settings()
-        access_code = access_code_raw.strip()
-        role: str | None = None
-        matched_invite: InviteCode | None = None
-
-        if cfg.developer_password and secrets.compare_digest(
-            access_code.encode("utf-8"), cfg.developer_password.encode("utf-8")
-        ):
-            role = "developer"
-        else:
-            matched_invite = cls.find_active_invite(db, access_code, now=now)
-            if matched_invite:
-                role = matched_invite.role or "biologist"
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Неверный или просроченный код приглашения / пароль доступа",
-                )
+        role, matched_invite = cls.resolve_web_access_code(
+            db,
+            access_code_raw,
+            settings=settings,
+            now=now,
+            error_status=status.HTTP_400_BAD_REQUEST,
+        )
 
         full_name = full_name_raw.strip()
         if not full_name:
@@ -475,10 +796,17 @@ class AuthService:
                 detail="Имя и Фамилия не могут быть пустыми",
             )
 
-        ext_id, resolved_tid, resolved_username = cls.resolve_web_telegram_external_id(
-            db, telegram_input=telegram_raw, telegram_id=telegram_id
-        )
-        cls.ensure_no_telegram_conflict(db, resolved_tid, resolved_username)
+        if vk_raw and vk_raw.strip():
+            vk_handle, _ = cls.normalize_vk_input(vk_raw)
+            cls.ensure_no_vk_conflict(db, vk_handle)
+            ext_id = f"vk:{vk_handle}"
+        else:
+            ext_id, resolved_tid, resolved_username = (
+                cls.resolve_web_telegram_external_id(
+                    db, telegram_input=telegram_raw, telegram_id=telegram_id
+                )
+            )
+            cls.ensure_no_telegram_conflict(db, resolved_tid, resolved_username)
 
         user = User(
             client_type="web",
@@ -509,25 +837,37 @@ class AuthService:
         new_login: str,
         telegram_provided: bool,
         telegram_raw: str | None,
+        vk_provided: bool = False,
+        vk_raw: str | None = None,
     ) -> User:
-        """Обновляет имя и (опционально) Telegram текущего пользователя."""
+        """Обновляет имя и (опционально) VK / Telegram текущего пользователя."""
         user.login = new_login
-        if telegram_provided and user.client_type == "web":
-            tg_val = (telegram_raw or "").strip()
-            if not tg_val:
-                if not user.external_id.startswith("web:"):
-                    user.external_id = f"web:{uuid.uuid4()}"
-            else:
-                ext_id, resolved_tid, resolved_username = (
-                    cls.resolve_web_telegram_external_id(db, telegram_input=tg_val)
-                )
-                cls.ensure_no_telegram_conflict(
-                    db,
-                    resolved_tid,
-                    resolved_username,
-                    exclude_user_id=user.id,
-                )
-                user.external_id = ext_id
+        if user.client_type == "web":
+            if vk_provided:
+                vk_val = (vk_raw or "").strip()
+                if not vk_val:
+                    if user.external_id.startswith("vk:"):
+                        user.external_id = f"web:{uuid.uuid4()}"
+                else:
+                    vk_handle, _ = cls.normalize_vk_input(vk_val)
+                    cls.ensure_no_vk_conflict(db, vk_handle, exclude_user_id=user.id)
+                    user.external_id = f"vk:{vk_handle}"
+            elif telegram_provided:
+                tg_val = (telegram_raw or "").strip()
+                if not tg_val:
+                    if not user.external_id.startswith("web:"):
+                        user.external_id = f"web:{uuid.uuid4()}"
+                else:
+                    ext_id, resolved_tid, resolved_username = (
+                        cls.resolve_web_telegram_external_id(db, telegram_input=tg_val)
+                    )
+                    cls.ensure_no_telegram_conflict(
+                        db,
+                        resolved_tid,
+                        resolved_username,
+                        exclude_user_id=user.id,
+                    )
+                    user.external_id = ext_id
 
         db.commit()
         db.refresh(user)
@@ -633,74 +973,80 @@ class AuthService:
     def authenticate_web_login(
         cls,
         db: Session,
-        telegram_input_raw: str,
-        access_code_raw: str,
+        telegram_input_raw: str | None = None,
+        access_code_raw: str = "",
         settings: Settings | None = None,
+        vk_input_raw: str | None = None,
     ) -> User:
-        """Выполняет веб-вход по Telegram (@username или ID) и коду доступа без бота."""
-        telegram_input = telegram_input_raw.strip()
-        candidate_ext_ids: list[str] = []
-
-        if telegram_input.isdigit() or (
-            telegram_input.startswith("-") and telegram_input[1:].isdigit()
-        ):
-            telegram_id = int(telegram_input)
-            candidate_ext_ids.append(str(telegram_id))
-            contact = (
-                db.query(TelegramContact)
-                .filter(TelegramContact.telegram_id == telegram_id)
-                .first()
-            )
-            if contact and contact.username:
-                candidate_ext_ids.append(f"@{contact.username.lstrip('@').lower()}")
-        else:
-            norm_username = telegram_input.lstrip("@").strip().lower()
-            if norm_username:
-                candidate_ext_ids.append(f"@{norm_username}")
-                contact = (
-                    db.query(TelegramContact)
-                    .filter(TelegramContact.username == norm_username)
-                    .first()
-                )
-                if contact:
-                    candidate_ext_ids.append(str(contact.telegram_id))
-
-        access_code = access_code_raw.strip()
-        cfg = settings or get_settings()
+        """Выполняет веб-вход по ВК или Telegram и коду доступа."""
         now = datetime.now(UTC)
-        role: str | None = None
-        matched_invite: InviteCode | None = None
-
-        if cfg.developer_password and secrets.compare_digest(
-            access_code.encode("utf-8"), cfg.developer_password.encode("utf-8")
-        ):
-            role = "developer"
-        else:
-            matched_invite = cls.find_active_invite(db, access_code, now=now)
-            if matched_invite:
-                role = matched_invite.role or "biologist"
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Неверный или просроченный код приглашения / пароль разработчика",
-                )
+        role, matched_invite = cls.resolve_web_access_code(
+            db,
+            access_code_raw,
+            settings=settings,
+            now=now,
+            error_status=status.HTTP_401_UNAUTHORIZED,
+        )
 
         user: User | None = None
-        if candidate_ext_ids:
+        if vk_input_raw and vk_input_raw.strip():
+            vk_handle, _ = cls.normalize_vk_input(vk_input_raw)
             user = (
                 db.query(User)
                 .filter(
                     User.client_type == "web",
-                    User.external_id.in_(candidate_ext_ids),
+                    User.external_id == f"vk:{vk_handle}",
                 )
                 .first()
             )
+            if not user:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Пользователь с таким профилем ВКонтакте не найден. Пожалуйста, зарегистрируйтесь.",
+                )
+        else:
+            telegram_input = (telegram_input_raw or "").strip()
+            candidate_ext_ids: list[str] = []
 
-        if not user:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Пользователь с таким Telegram не найден. Пожалуйста, зарегистрируйтесь.",
-            )
+            if telegram_input.isdigit() or (
+                telegram_input.startswith("-") and telegram_input[1:].isdigit()
+            ):
+                telegram_id = int(telegram_input)
+                candidate_ext_ids.append(str(telegram_id))
+                contact = (
+                    db.query(TelegramContact)
+                    .filter(TelegramContact.telegram_id == telegram_id)
+                    .first()
+                )
+                if contact and contact.username:
+                    candidate_ext_ids.append(f"@{contact.username.lstrip('@').lower()}")
+            else:
+                norm_username = telegram_input.lstrip("@").strip().lower()
+                if norm_username:
+                    candidate_ext_ids.append(f"@{norm_username}")
+                    contact = (
+                        db.query(TelegramContact)
+                        .filter(TelegramContact.username == norm_username)
+                        .first()
+                    )
+                    if contact:
+                        candidate_ext_ids.append(str(contact.telegram_id))
+
+            if candidate_ext_ids:
+                user = (
+                    db.query(User)
+                    .filter(
+                        User.client_type == "web",
+                        User.external_id.in_(candidate_ext_ids),
+                    )
+                    .first()
+                )
+
+            if not user:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Пользователь с таким Telegram не найден. Пожалуйста, зарегистрируйтесь.",
+                )
 
         user.role = role
         user.is_active = True

@@ -140,10 +140,21 @@ def test_control_rpi_offline_and_target_validations(test_env):
     r_unauth = client.post("/api/control/snap", json={"target": 1})
     assert r_unauth.status_code == 401
 
-    r_forbidden = client.post(
+    r_unauth_light = client.post(
         "/api/control/light/main",
-        headers=bio_headers,
         json={"target": 1, "state": True},
+    )
+    assert r_unauth_light.status_code == 401
+
+    r_forbidden = client.post(
+        "/api/installations",
+        headers=bio_headers,
+        json={
+            "name": "Forbidden Box",
+            "culture_name": "Tomato",
+            "light_gpio_pin": 14,
+            "flash_gpio_pin": 15,
+        },
     )
     assert r_forbidden.status_code == 403
 
@@ -382,7 +393,7 @@ def test_control_snap_lifecycle_and_debug_info(test_env, monkeypatch):
 
 
 def test_control_light_and_relay_endpoints(test_env, monkeypatch):
-    """Критерий 1: POST /api/control/light/* и /relay-test права Developer."""
+    """Критерий 1: POST /api/control/light/* и /relay-test права Biologist и Developer, 401 гостю."""
     client = TestClient(app)
     session_factory = test_env["session_factory"]
     dev_headers = login_user(client, "developer")
@@ -401,14 +412,14 @@ def test_control_light_and_relay_endpoints(test_env, monkeypatch):
         db.commit()
         inst_id = inst.id
 
-    # Biologist не имеет доступа к light и relay-test -> 403
+    # Гостю доступ к light и relay-test запрещён -> 401
     for path, payload in (
         ("/api/control/light/main", {"target": inst_id, "state": True}),
         ("/api/control/light/flash", {"target": inst_id, "state": False}),
         ("/api/control/relay-test", {"target": inst_id}),
     ):
-        r_forbidden = client.post(path, headers=bio_headers, json=payload)
-        assert r_forbidden.status_code == 403
+        r_unauth = client.post(path, json=payload)
+        assert r_unauth.status_code == 401
 
     async def mock_wait_cmd(cmd_id: int, timeout_sec: float, db: Session):
         db.expire_all()
@@ -419,6 +430,16 @@ def test_control_light_and_relay_endpoints(test_env, monkeypatch):
         return cmd
 
     monkeypatch.setattr("server.api.control.wait_command_result", mock_wait_cmd)
+
+    # Biologist успешные вызовы
+    for path, payload in (
+        ("/api/control/light/main", {"target": inst_id, "state": True}),
+        ("/api/control/light/flash", {"target": inst_id, "state": False}),
+        ("/api/control/relay-test", {"target": inst_id}),
+    ):
+        r_bio = client.post(path, headers=bio_headers, json=payload)
+        assert r_bio.status_code == 200
+        assert r_bio.json()["status"] == "done"
 
     # Developer успешные вызовы
     r_main = client.post(

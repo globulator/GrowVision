@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,11 @@ from server.api.deps import (
     require_role,
 )
 from server.core.bot_info import get_telegram_bot_username
+from server.core.db_maintenance import (
+    MaintenanceAction,
+    get_db_status_payload,
+    run_db_maintenance,
+)
 from server.core.system_status import is_rpi_online
 from server.db.models import Camera, SystemSetting, User
 from shared.version import get_app_version
@@ -32,6 +37,18 @@ class SystemSettingsPatch(BaseModel):
     capture_interval_hours: int | None = Field(default=None, strict=True, ge=1)
     debug_mode: bool | None = Field(default=None, strict=True)
     capture_delay_sec: float | None = Field(default=None, ge=0.0, le=30.0)
+    mock_capture_interval_sec: int | None = Field(
+        default=None, strict=True, ge=1, le=86400
+    )
+
+
+class DbMaintenanceRequest(BaseModel):
+    """Тело запроса POST /api/system/db/maintenance."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    action: MaintenanceAction
+    confirm: bool = Field(..., strict=True)
 
 
 @router.get("/api/version", response_model=dict[str, Any])
@@ -78,7 +95,12 @@ def _get_settings_dict(db: Session) -> dict[str, Any]:
         db.query(SystemSetting)
         .filter(
             SystemSetting.key.in_(
-                ["capture_interval_hours", "debug_mode", "capture_delay_sec"]
+                [
+                    "capture_interval_hours",
+                    "debug_mode",
+                    "capture_delay_sec",
+                    "mock_capture_interval_sec",
+                ]
             )
         )
         .all()
@@ -96,10 +118,20 @@ def _get_settings_dict(db: Session) -> dict[str, Any]:
     raw_delay = by_key.get("capture_delay_sec")
     capture_delay_sec = float(raw_delay) if raw_delay else 1.5
 
+    raw_mock_interval = by_key.get("mock_capture_interval_sec")
+    mock_capture_interval_sec = (
+        int(raw_mock_interval)
+        if raw_mock_interval
+        and raw_mock_interval.isdigit()
+        and int(raw_mock_interval) >= 1
+        else 10
+    )
+
     return {
         "capture_interval_hours": capture_interval_hours,
         "debug_mode": debug_mode,
         "capture_delay_sec": capture_delay_sec,
+        "mock_capture_interval_sec": mock_capture_interval_sec,
     }
 
 
@@ -288,6 +320,66 @@ def patch_system_settings(
 
     resp["capture_delay_sec"] = current_delay
 
+    # 4. Интервал съёмки эмуляции (mock_capture_interval_sec)
+    mock_interval_setting = (
+        db.query(SystemSetting)
+        .filter(SystemSetting.key == "mock_capture_interval_sec")
+        .first()
+    )
+    current_mock_interval = (
+        int(mock_interval_setting.value)
+        if mock_interval_setting
+        and mock_interval_setting.value
+        and mock_interval_setting.value.isdigit()
+        and int(mock_interval_setting.value) >= 1
+        else 10
+    )
+
+    if body.mock_capture_interval_sec is not None:
+        current_mock_interval = body.mock_capture_interval_sec
+        val_str = str(current_mock_interval)
+        if mock_interval_setting:
+            mock_interval_setting.value = val_str
+            mock_interval_setting.updated_at = now
+        else:
+            db.add(
+                SystemSetting(
+                    key="mock_capture_interval_sec",
+                    value=val_str,
+                    updated_at=now,
+                )
+            )
+
+    resp["mock_capture_interval_sec"] = current_mock_interval
+
     db.commit()
 
     return resp
+
+
+@router.get("/api/system/db/status", response_model=dict[str, Any])
+def get_system_db_status(
+    current_user: Annotated[User, Depends(require_role("developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """GET /api/system/db/status (Developer): статистика таблиц БД и медиафайлов."""
+    return get_db_status_payload(db)
+
+
+@router.post("/api/system/db/maintenance", response_model=dict[str, Any])
+def post_system_db_maintenance(
+    body: DbMaintenanceRequest,
+    current_user: Annotated[User, Depends(require_role("developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """POST /api/system/db/maintenance (Developer): обслуживание и очистка БД."""
+    if not body.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Необходимо подтверждение операции (confirm=true)",
+        )
+    return run_db_maintenance(
+        db=db,
+        action=body.action,
+        current_user_id=current_user.id,
+    )

@@ -431,12 +431,13 @@ def test_web_ui_no_verification_steps_and_has_lookup():
         assert forbidden not in api_js
         assert forbidden not in auth_js
 
-    assert "reg-telegram" in html
+    assert "login-vk" in html
+    assert "login-password" in html
+    assert "login-password-toggle" in html
     assert "reg-first-name" in html
     assert "reg-last-name" in html
-    assert "reg-access-code" in html
-    assert "telegram-lookup" in api_js
-    assert "telegramLookup" in auth_js
+    assert "/api/auth/web/continue" in api_js
+    assert "webContinue" in auth_js
     assert "noopener noreferrer" in profile_js
 
 

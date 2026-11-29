@@ -50,3 +50,15 @@ def test_settings_validation_errors():
 
     with pytest.raises(ValidationError):
         Settings.model_validate({"VIDEO_MIN_DURATION_SEC": 0})
+
+
+def test_mock_mode_uses_single_growvision_db(tmp_path: Path, monkeypatch):
+    """В mock_mode=True без явного DATABASE_URL используется единая БД growvision.db."""
+    env_file = tmp_path / "mock.env"
+    env_file.write_text("MOCK_MODE=true\n", encoding="utf-8")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("MOCK_MODE", raising=False)
+
+    settings = load_settings(env_path=env_file)
+    assert settings.mock_mode is True
+    assert settings.database_url == "sqlite:///./growvision.db"

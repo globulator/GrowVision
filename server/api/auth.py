@@ -32,6 +32,8 @@ from server.schemas.auth import (
     TelegramContactSync,
     TelegramLookupResponse,
     UpdateLoginRequest,
+    WebContinueRequest,
+    WebContinueResponse,
     WebLoginRequest,
     WebLoginResponse,
     WebMeResponse,
@@ -55,6 +57,8 @@ __all__ = [
     "TelegramContactSync",
     "TelegramLookupResponse",
     "UpdateLoginRequest",
+    "WebContinueRequest",
+    "WebContinueResponse",
     "WebLoginRequest",
     "WebLoginResponse",
     "WebMeResponse",
@@ -146,7 +150,7 @@ def update_me(
 ) -> MeResponse:
     """4.1. PATCH /api/auth/me.
 
-    Изменение отображаемого имени и (опционально) Telegram текущего пользователя.
+    Изменение отображаемого имени и (опционально) VK / Telegram текущего пользователя.
     """
     old_external_id = current_user.external_id
     updated_user = auth_service.update_me_profile(
@@ -155,6 +159,8 @@ def update_me(
         new_login=body.login or "",
         telegram_provided="telegram" in body.model_fields_set,
         telegram_raw=body.telegram,
+        vk_provided="vk" in body.model_fields_set,
+        vk_raw=body.vk,
     )
     if (
         updated_user.client_type == "web"
@@ -206,6 +212,40 @@ def auth_web_telegram_lookup(
     return auth_service.lookup_telegram_contact(db, telegram)
 
 
+@router.post("/web/continue", response_model=WebContinueResponse)
+def auth_web_continue(
+    body: WebContinueRequest,
+    response: Response,
+    db: Annotated[Session, Depends(get_db)],
+) -> WebContinueResponse:
+    """Шаг 1 единого входа/регистрации Web через ВКонтакте и код доступа."""
+    allowed, retry_after = login_limiter.is_allowed("web", body.vk)
+    if not allowed:
+        response.headers["Retry-After"] = str(retry_after)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Превышен лимит попыток входа. Попробуйте позже.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    user, payload = auth_service.continue_web_auth(
+        db=db,
+        vk_raw=body.vk,
+        access_code_raw=body.access_code or body.password or "",
+        settings=get_settings(),
+    )
+    if user is not None:
+        cookie_val = create_session_cookie(user)
+        response.set_cookie(
+            key="gv_session",
+            value=cookie_val,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return WebContinueResponse(**payload)
+
+
 @router.post("/web/register/complete", response_model=WebLoginResponse)
 @router.post("/web/register", response_model=WebLoginResponse)
 def auth_web_register_complete(
@@ -213,14 +253,15 @@ def auth_web_register_complete(
     response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> WebLoginResponse:
-    """Регистрация web-пользователя в 1 шаг без подтверждения кодом через Telegram."""
+    """Регистрация web-пользователя в 1 шаг через ВКонтакте или Telegram."""
     user, role, full_name = auth_service.complete_web_registration(
         db=db,
         telegram_raw=body.telegram,
         telegram_id=body.telegram_id,
         full_name_raw=body.full_name or "",
-        access_code_raw=body.access_code,
+        access_code_raw=body.access_code or body.password or "",
         settings=get_settings(),
+        vk_raw=body.vk,
     )
 
     cookie_val = create_session_cookie(user)
@@ -232,7 +273,14 @@ def auth_web_register_complete(
         path="/",
     )
 
-    return WebLoginResponse(role=role, login=full_name, status="ok")
+    vk_handle, vk_url = AuthService.extract_vk_info(user.client_type, user.external_id)
+    return WebLoginResponse(
+        role=role,
+        login=full_name,
+        status="ok",
+        vk_handle=vk_handle,
+        vk_url=vk_url,
+    )
 
 
 @router.post("/web/login", response_model=WebLoginResponse)
@@ -243,10 +291,11 @@ def auth_web_login(
 ) -> WebLoginResponse:
     """POST /api/auth/web/login.
 
-    Веб-вход по Telegram (@username или ID) и коду доступа (пароль разработчика или инвайт биолога).
+    Веб-вход по ВК или Telegram и коду доступа (пароль разработчика, биолога или инвайт).
     Устанавливает HttpOnly-cookie gv_session (SameSite=Lax).
     """
-    allowed, retry_after = login_limiter.is_allowed("web", body.telegram)
+    limiter_key = body.vk or body.telegram or ""
+    allowed, retry_after = login_limiter.is_allowed("web", limiter_key)
     if not allowed:
         response.headers["Retry-After"] = str(retry_after)
         raise HTTPException(
@@ -260,6 +309,7 @@ def auth_web_login(
         telegram_input_raw=body.telegram,
         access_code_raw=body.code or body.password or "",
         settings=get_settings(),
+        vk_input_raw=body.vk,
     )
 
     cookie_val = create_session_cookie(user)
@@ -271,7 +321,14 @@ def auth_web_login(
         path="/",
     )
 
-    return WebLoginResponse(role=user.role, login=user.login, status="ok")
+    vk_handle, vk_url = AuthService.extract_vk_info(user.client_type, user.external_id)
+    return WebLoginResponse(
+        role=user.role,
+        login=user.login,
+        status="ok",
+        vk_handle=vk_handle,
+        vk_url=vk_url,
+    )
 
 
 @router.post("/web/logout")
@@ -307,6 +364,9 @@ def auth_web_me(
     if gv_session:
         user = verify_session_cookie(gv_session, db)
         if user:
+            vk_handle, vk_url = AuthService.extract_vk_info(
+                user.client_type, user.external_id
+            )
             return WebMeResponse(
                 authenticated=True,
                 role=user.role,
@@ -316,6 +376,8 @@ def auth_web_me(
                 external_id=user.external_id,
                 telegram_username=_get_telegram_username(user, db),
                 telegram_url=auth_service.get_telegram_url(user, db),
+                vk_handle=vk_handle,
+                vk_url=vk_url,
                 authorized_at=format_utc_z(user.authorized_at),
                 last_active_at=format_utc_z(user.last_active_at),
                 bot_username=bot_username,

@@ -125,6 +125,9 @@ def test_segmentation_mode_sync_across_controls_live_and_edge(
             "edge_version": "0.10.2",
             "python_version": "3.12",
             "model_name": "plant_seg.onnx",
+            "available_segmentation_modes": ["onnx", "hsv"],
+            "onnx_available": True,
+            "onnx_unavailable_reason": None,
         },
         "hardware": {
             "board_model": "Raspberry Pi 5",
@@ -142,7 +145,7 @@ def test_segmentation_mode_sync_across_controls_live_and_edge(
         "detected_cameras": [{"hardware_id": "cam-seg-10-2", "auto_name": "Cam 10.2"}],
     }
 
-    # 0. Фиксируем онлайн-статус Edge-агента через heartbeat (по умолчанию 'auto')
+    # 0. При onnx_available=True режим по умолчанию ('auto') разрешается в 'onnx'
     r_hb_init = client.post(
         "/api/edge/heartbeat",
         headers=edge_headers,
@@ -150,22 +153,26 @@ def test_segmentation_mode_sync_across_controls_live_and_edge(
     )
     assert r_hb_init.status_code == 200
     assert r_hb_init.json()["active_installations"][0]["camera_segmentation_modes"] == {
-        "cam-seg-10-2": "auto"
+        "cam-seg-10-2": "onnx"
     }
 
-    # 1. По умолчанию segmentation_mode == 'auto'
+    # 1. В ответах API отдаётся конкретный режим 'onnx' и capabilities
     r_ctrl_init = client.get(f"/api/cameras/{cam_id}/controls", cookies=cookies)
     assert r_ctrl_init.status_code == 200
-    assert r_ctrl_init.json()["segmentation_mode"] == "auto"
+    assert r_ctrl_init.json()["segmentation_mode"] == "onnx"
+    assert r_ctrl_init.json()["available_segmentation_modes"] == ["onnx", "hsv"]
+    assert r_ctrl_init.json()["onnx_available"] is True
 
     r_status_init = client.get(f"/api/cameras/{cam_id}/live/status", cookies=cookies)
     assert r_status_init.status_code == 200
-    assert r_status_init.json()["segmentation_mode"] == "auto"
+    assert r_status_init.json()["segmentation_mode"] == "onnx"
+    assert r_status_init.json()["available_segmentation_modes"] == ["onnx", "hsv"]
 
     # 2. Запуск Live и переключение через PATCH /controls на 'onnx'
     r_start = client.post(f"/api/cameras/{cam_id}/live/start", cookies=cookies)
     assert r_start.status_code == 200
-    assert r_start.json()["segmentation_mode"] == "auto"
+    assert r_start.json()["segmentation_mode"] == "onnx"
+    assert r_start.json()["available_segmentation_modes"] == ["onnx", "hsv"]
 
     r_patch = client.patch(
         f"/api/cameras/{cam_id}/controls",
@@ -250,9 +257,9 @@ def test_web_ui_stage10_2_seg_mode_live_polish_and_gallery_pause():
     )
     gallery_js = (web_dir / "js" / "gallery.js").read_text(encoding="utf-8")
 
-    # 1. Segmented control Авто / ONNX / HSV в Live-окне
+    # 1. Segmented control ONNX / HSV в Live-окне (без 'auto')
     assert 'id="live-seg-mode-control"' in html
-    assert 'data-seg-mode="auto"' in html and ">Авто<" in html
+    assert 'data-seg-mode="auto"' not in html
     assert 'data-seg-mode="onnx"' in html and ">ONNX<" in html
     assert 'data-seg-mode="hsv"' in html and ">HSV<" in html
     assert "switchSegmentationMode" in cameras_js

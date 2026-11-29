@@ -53,8 +53,6 @@ def load_settings(env_path: Path | str | None = None) -> Settings:
             data[alias] = os.environ[alias]
 
     settings = Settings.model_validate(data)
-    if settings.mock_mode and settings.database_url == "sqlite:///./growvision.db":
-        settings.database_url = "sqlite:///./growvision_mock.db"
     return settings
 
 

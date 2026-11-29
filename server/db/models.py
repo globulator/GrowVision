@@ -77,6 +77,12 @@ class Camera(Base):
     )
     is_online = Column(Boolean, nullable=False, default=False)
     last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        server_default=func.now(),
+    )
 
     installation = relationship("Installation", back_populates="cameras")
     captures = relationship("Capture", back_populates="camera")

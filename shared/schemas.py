@@ -29,6 +29,11 @@ class HeartbeatSoftware(BaseModel):
     edge_version: str
     python_version: str
     model_name: str
+    available_segmentation_modes: list[Literal["onnx", "hsv"]] = Field(
+        default_factory=lambda: ["hsv"]
+    )
+    onnx_available: bool = False
+    onnx_unavailable_reason: str | None = None
 
 
 class HeartbeatHardware(BaseModel):
@@ -115,6 +120,7 @@ class HeartbeatResponse(BaseModel):
         default_factory=list
     )
     capture_delay_sec: float = 1.5
+    mock_capture_interval_sec: int = Field(default=10, ge=1)
     global_light_mode: Literal["on", "default", "off"] = "default"
     global_flash_mode: Literal["on", "default", "off"] = "default"
 

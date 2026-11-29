@@ -11,17 +11,14 @@ import httpx
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from server.core.camera_calibration import (
+    _call_normalize_seg,
+    _default_normalize_seg_mode,
+    get_segmentation_capabilities,
+)
 from server.core.live_manager import live_manager
 from server.core.rgb import apply_rgb_to_jpeg_bytes, clamp_rgb_dict
 from server.db.models import Camera, EdgeCommand, SystemSetting
-
-
-def _default_normalize_seg_mode(raw_val: Any) -> str:
-    """Нормализует режим сегментации по умолчанию к 'auto', 'onnx' или 'hsv'."""
-    val = str(raw_val or "auto").strip().lower()
-    if val in ("onnx", "hsv"):
-        return val
-    return "auto"
 
 
 class CameraLiveService:
@@ -341,13 +338,19 @@ class CameraLiveService:
             with contextlib.suppress(Exception):
                 saved_rgb = clamp_rgb_dict(json.loads(rgb_setting.value))
 
+        seg_caps = get_segmentation_capabilities(db)
+        onnx_available = bool(seg_caps["onnx_available"])
         seg_setting = (
             db.query(SystemSetting)
             .filter(SystemSetting.key == f"camera_seg_mode_{cam.hardware_id}")
             .first()
         )
-        saved_seg_mode = normalize_seg_fn(seg_setting.value if seg_setting else None)
-        session.set_segmentation_mode(saved_seg_mode)
+        saved_seg_mode = _call_normalize_seg(
+            normalize_seg_fn,
+            seg_setting.value if seg_setting else None,
+            onnx_available=onnx_available,
+        )
+        session.set_segmentation_mode(saved_seg_mode, onnx_available=onnx_available)
 
         parts = cur_res.split("x")
         w = int(parts[0]) if len(parts) == 2 else 1280
@@ -379,6 +382,9 @@ class CameraLiveService:
             "resolution": f"{w}x{h}",
             "format": cur_fmt,
             "segmentation_mode": saved_seg_mode,
+            "available_segmentation_modes": seg_caps["available_segmentation_modes"],
+            "onnx_available": onnx_available,
+            "onnx_unavailable_reason": seg_caps["onnx_unavailable_reason"],
         }
 
     @staticmethod
@@ -426,6 +432,8 @@ class CameraLiveService:
         probe_fn: Callable[[Any], Any] | None = None,
     ) -> dict[str, Any]:
         """Возвращает словарь статуса Live-сессии (активной или неактивной)."""
+        seg_caps = get_segmentation_capabilities(db)
+        onnx_available = bool(seg_caps["onnx_available"])
         session = live_manager.get(cam.hardware_id)
         if not session:
             seg_setting = (
@@ -433,8 +441,10 @@ class CameraLiveService:
                 .filter(SystemSetting.key == f"camera_seg_mode_{cam.hardware_id}")
                 .first()
             )
-            saved_seg_mode = normalize_seg_fn(
-                seg_setting.value if seg_setting else None
+            saved_seg_mode = _call_normalize_seg(
+                normalize_seg_fn,
+                seg_setting.value if seg_setting else None,
+                onnx_available=onnx_available,
             )
             return {
                 "hardware_id": cam.hardware_id,
@@ -443,6 +453,11 @@ class CameraLiveService:
                 "is_paused": False,
                 "mode": "raw",
                 "segmentation_mode": saved_seg_mode,
+                "available_segmentation_modes": seg_caps[
+                    "available_segmentation_modes"
+                ],
+                "onnx_available": onnx_available,
+                "onnx_unavailable_reason": seg_caps["onnx_unavailable_reason"],
                 "device_online": True,
                 "color_marker_detected": False,
                 "stream_error": None,
@@ -453,7 +468,18 @@ class CameraLiveService:
             }
         probe = probe_fn or cls.probe_ustreamer_online_state
         await probe(session)
-        return session.to_status_dict()
+        status_dict = session.to_status_dict()
+        status_dict["segmentation_mode"] = _call_normalize_seg(
+            normalize_seg_fn,
+            status_dict.get("segmentation_mode"),
+            onnx_available=onnx_available,
+        )
+        status_dict["available_segmentation_modes"] = seg_caps[
+            "available_segmentation_modes"
+        ]
+        status_dict["onnx_available"] = onnx_available
+        status_dict["onnx_unavailable_reason"] = seg_caps["onnx_unavailable_reason"]
+        return status_dict
 
     @staticmethod
     async def capture_snapshot_bytes(

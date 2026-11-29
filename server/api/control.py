@@ -618,30 +618,30 @@ async def _execute_light_control(
 @router.post("/light/main", response_model=dict[str, Any])
 async def control_light_main(
     body: LightRequest,
-    current_user: Annotated[User, Depends(require_role("developer"))],
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
-    """4.4. POST /api/control/light/main (Developer)."""
+    """4.4. POST /api/control/light/main (Biologist, Developer)."""
     return await _execute_light_control(body, current_user, db, is_flash=False)
 
 
 @router.post("/light/flash", response_model=dict[str, Any])
 async def control_light_flash(
     body: LightRequest,
-    current_user: Annotated[User, Depends(require_role("developer"))],
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
-    """4.4. POST /api/control/light/flash (Developer)."""
+    """4.4. POST /api/control/light/flash (Biologist, Developer)."""
     return await _execute_light_control(body, current_user, db, is_flash=True)
 
 
 @router.post("/relay-test", response_model=dict[str, Any])
 async def control_relay_test(
     body: RelayTestRequest,
-    current_user: Annotated[User, Depends(require_role("developer"))],
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
-    """4.4. POST /api/control/relay-test (Developer)."""
+    """4.4. POST /api/control/relay-test (Biologist, Developer)."""
     # 1. Проверка target
     inst_id, is_global, _ = validate_target_and_resolve(body.target, db)
 
@@ -863,10 +863,10 @@ def apply_day_night_settings(
 @router.post("/day-night", response_model=dict[str, Any])
 def control_day_night(
     body: DayNightRequest,
-    current_user: Annotated[User, Depends(require_role("developer"))],
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
-    """POST /api/control/day-night (Developer): настройка глобального или индивидуального цикла дня и ночи."""
+    """POST /api/control/day-night (Biologist, Developer): настройка глобального или индивидуального цикла дня и ночи."""
     return apply_day_night_settings(
         db,
         body.target,
@@ -981,7 +981,7 @@ def _build_relays_snapshot(db: Session) -> dict[str, Any]:
 
 @router.get("/relays", response_model=dict[str, Any])
 def get_relays_status(
-    current_user: Annotated[User, Depends(require_role("developer"))],
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
     """Возвращает текущие состояния GPIO-пинов, режимы света/вспышки, цикл дня/ночи и capture_delay_sec."""
@@ -991,7 +991,7 @@ def get_relays_status(
 @router.get("/relays/{installation_id}", response_model=dict[str, Any])
 def get_installation_relays(
     installation_id: int,
-    current_user: Annotated[User, Depends(require_role("developer"))],
+    current_user: Annotated[User, Depends(require_role("biologist", "developer"))],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
     """Возвращает состояния реле конкретной установки с учётом иерархии."""

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from server.api.deps import format_utc_z, get_db, verify_edge_key
 from server.core.area import calculate_area_display
+from server.core.camera_calibration import get_segmentation_capabilities
 from server.core.light_state import (
     get_global_day_night_settings,
     get_global_light_mode,
@@ -125,6 +126,24 @@ def edge_heartbeat(
             )
         )
 
+    avail_modes = [
+        m for m in hb.software.available_segmentation_modes if m in ("onnx", "hsv")
+    ]
+    if "hsv" not in avail_modes:
+        avail_modes.append("hsv")
+    onnx_avail = bool(hb.software.onnx_available) and ("onnx" in avail_modes)
+    seg_caps = {
+        "available_segmentation_modes": ["onnx", "hsv"] if onnx_avail else ["hsv"],
+        "onnx_available": onnx_avail,
+        "onnx_unavailable_reason": None
+        if onnx_avail
+        else hb.software.onnx_unavailable_reason,
+    }
+    upsert_system_setting(
+        db, "rpi_segmentation_capabilities", json.dumps(seg_caps), now
+    )
+    db.flush()
+
     # 2. Обновление статуса и человекочитаемого имени известных камер
     detected_by_hw_id = {c.hardware_id: c for c in hb.detected_cameras}
     known_cameras = db.query(Camera).all()
@@ -160,6 +179,20 @@ def edge_heartbeat(
     )
     capture_delay_sec = (
         float(delay_setting.value) if delay_setting and delay_setting.value else 1.5
+    )
+
+    mock_interval_setting = (
+        db.query(SystemSetting)
+        .filter(SystemSetting.key == "mock_capture_interval_sec")
+        .first()
+    )
+    mock_capture_interval_sec = (
+        int(mock_interval_setting.value)
+        if mock_interval_setting
+        and mock_interval_setting.value
+        and mock_interval_setting.value.isdigit()
+        and int(mock_interval_setting.value) >= 1
+        else 10
     )
 
     # 4. Формирование списка активных установок и целевых состояний света/вспышки
@@ -212,6 +245,7 @@ def edge_heartbeat(
         debug_mode=debug_mode,
         active_installations=active_inst_data,
         capture_delay_sec=capture_delay_sec,
+        mock_capture_interval_sec=mock_capture_interval_sec,
         global_light_mode=global_light_mode,
         global_flash_mode=global_flash_mode,
     )
@@ -505,14 +539,16 @@ def receive_camera_controls_state(
     return {"status": "ok"}
 
 
-def normalize_segmentation_mode(raw_val: Any) -> SegmentationMode:
-    """Нормализует режим сегментации камеры к 'auto', 'onnx' или 'hsv'."""
+def normalize_segmentation_mode(
+    raw_val: Any, *, onnx_available: bool = False
+) -> SegmentationMode:
+    """Разрешает режим сегментации камеры к конкретному 'onnx' или 'hsv'."""
     val = str(raw_val or "auto").strip().lower()
     if val == "onnx":
-        return "onnx"
+        return "onnx" if onnx_available else "hsv"
     if val == "hsv":
         return "hsv"
-    return "auto"
+    return "onnx" if onnx_available else "hsv"
 
 
 def _load_installation_camera_seg_modes(
@@ -522,12 +558,15 @@ def _load_installation_camera_seg_modes(
     modes_map: dict[str, SegmentationMode] = {}
     if not hardware_ids:
         return modes_map
+    onnx_available = bool(get_segmentation_capabilities(db)["onnx_available"])
     keys = [f"camera_seg_mode_{hw_id}" for hw_id in hardware_ids]
     rows = db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()
     by_key = {row.key: row.value for row in rows}
     for hw_id in hardware_ids:
         raw_val = by_key.get(f"camera_seg_mode_{hw_id}")
-        modes_map[hw_id] = normalize_segmentation_mode(raw_val)
+        modes_map[hw_id] = normalize_segmentation_mode(
+            raw_val, onnx_available=onnx_available
+        )
     return modes_map
 
 
@@ -566,18 +605,21 @@ def get_edge_camera_settings(
 
     rgb_map = _load_installation_camera_rgb(db, hw_ids)
     seg_map = _load_installation_camera_seg_modes(db, hw_ids)
+    default_seg = normalize_segmentation_mode(
+        None, onnx_available=bool(get_segmentation_capabilities(db)["onnx_available"])
+    )
     cameras_cfg: dict[str, dict[str, Any]] = {}
     for hw_id in hw_ids:
         cameras_cfg[hw_id] = {
             "rgb": rgb_map.get(hw_id, {"r": 1.0, "g": 1.0, "b": 1.0}),
-            "segmentation_mode": seg_map.get(hw_id, "auto"),
+            "segmentation_mode": seg_map.get(hw_id, default_seg),
         }
 
     resp: dict[str, Any] = {"cameras": cameras_cfg}
     if hardware_id:
         entry = cameras_cfg.get(
             hardware_id,
-            {"rgb": {"r": 1.0, "g": 1.0, "b": 1.0}, "segmentation_mode": "auto"},
+            {"rgb": {"r": 1.0, "g": 1.0, "b": 1.0}, "segmentation_mode": default_seg},
         )
         resp["hardware_id"] = hardware_id
         resp["rgb"] = entry["rgb"]
