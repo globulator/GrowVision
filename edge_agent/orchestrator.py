@@ -182,6 +182,7 @@ class EdgeOrchestrator:
             client=self.client,
             mock_cameras=config.mock_cameras,
             vision=self.vision,
+            on_segmentation_mode_changed=self._on_live_segmentation_mode_changed,
         )
 
         self.running = threading.Event()
@@ -191,6 +192,11 @@ class EdgeOrchestrator:
 
         # Динамические настройки, получаемые от сервера
         self.capture_interval_hours = config.capture_interval_hours
+        self.mock_capture_interval_sec: int = (
+            int(config.test_capture_interval_sec)
+            if config.test_capture_interval_sec is not None
+            else 10
+        )
         self.debug_mode = config.debug_mode
         self.global_capture_delay_sec: float = 1.5
         self.active_installations: list[HeartbeatActiveInstallation] = []
@@ -207,6 +213,7 @@ class EdgeOrchestrator:
         self._last_server_rgb: dict[str, tuple[float, float, float]] = {}
         self._camera_segmentation_modes: dict[str, str] = {}
         self._last_server_segmentation_modes: dict[str, str] = {}
+        self._seg_mode_updated_at: dict[str, float] = {}
         self._last_server_light_states: dict[int, tuple[bool, bool, str, str]] = {}
         self._last_server_global_light_modes: tuple[str, str] | None = None
         snap_handler = SnapCommandHandler()
@@ -449,13 +456,48 @@ class EdgeOrchestrator:
 
         threading.Thread(target=_worker, name="QueueFlushWorker", daemon=True).start()
 
+    def _get_vision_capabilities(self) -> dict[str, Any] | None:
+        """Безопасно получает capabilities режимов сегментации у VisionPipeline."""
+        caps_fn = getattr(self.vision, "get_segmentation_capabilities", None)
+        if not callable(caps_fn):
+            return None
+        caps = caps_fn()
+        return caps if isinstance(caps, dict) else None
+
     def perform_heartbeat(self) -> None:
         """Выполняет одну итерацию отправки Heartbeat и применения конфигурации."""
-        software_info = HeartbeatSoftware(
-            edge_version=get_app_version(),
-            python_version=platform.python_version(),
-            model_name=self.vision.get_model_name(),
-        )
+        hb_started_at = time.monotonic()
+        software_kwargs: dict[str, Any] = {
+            "edge_version": get_app_version(),
+            "python_version": platform.python_version(),
+            "model_name": self.vision.get_model_name(),
+        }
+        caps = self._get_vision_capabilities()
+        if caps is not None:
+            raw_modes = caps.get("available_modes")
+            avail_modes = (
+                [m for m in raw_modes if m in ("onnx", "hsv")]
+                if isinstance(raw_modes, list)
+                else []
+            )
+            if not avail_modes:
+                avail_modes = ["hsv"]
+            onnx_avail = bool(caps.get("onnx_available", False))
+            onnx_reason = caps.get("onnx_unavailable_reason")
+        else:
+            avail_modes = ["hsv"]
+            onnx_avail = False
+            onnx_reason = None
+
+        sw_fields = getattr(HeartbeatSoftware, "model_fields", {}) or {}
+        if "available_segmentation_modes" in sw_fields:
+            software_kwargs["available_segmentation_modes"] = avail_modes
+        if "onnx_available" in sw_fields:
+            software_kwargs["onnx_available"] = onnx_avail
+        if "onnx_unavailable_reason" in sw_fields:
+            software_kwargs["onnx_unavailable_reason"] = onnx_reason
+        software_info = HeartbeatSoftware(**software_kwargs)
+
         hardware_info = get_hardware_telemetry(
             gpio_mode=self.config.hardware_mode,
             mock_cameras=self.config.mock_cameras,
@@ -480,6 +522,13 @@ class EdgeOrchestrator:
             self.active_installations = resp.active_installations
             if getattr(resp, "capture_delay_sec", None) is not None:
                 self.global_capture_delay_sec = float(resp.capture_delay_sec)
+            if self.config.hardware_mode == "mock":
+                raw_mock_interval = getattr(resp, "mock_capture_interval_sec", None)
+                if raw_mock_interval is not None:
+                    try:
+                        self.mock_capture_interval_sec = max(1, int(raw_mock_interval))
+                    except (TypeError, ValueError):
+                        pass
             logger.debug(
                 f"Конфигурация обновлена: интервал={self.capture_interval_hours}ч, "
                 f"установок={len(self.active_installations)}, "
@@ -493,7 +542,10 @@ class EdgeOrchestrator:
                 global_flash_mode=getattr(resp, "global_flash_mode", "default"),
             )
             self._sync_rgb_from_installations(self.active_installations)
-            self._sync_segmentation_modes_from_installations(self.active_installations)
+            self._sync_segmentation_modes_from_installations(
+                self.active_installations,
+                hb_started_at=hb_started_at,
+            )
 
             if getattr(self.live_stream, "is_running", False) and getattr(
                 self.live_stream, "active_camera_id", None
@@ -1192,14 +1244,36 @@ class EdgeOrchestrator:
             return norm
         return (1.0, 1.0, 1.0)
 
-    @staticmethod
-    def _normalize_segmentation_mode(raw_mode: Any) -> str:
-        """Нормализует режим сегментации к ('auto', 'onnx', 'hsv')."""
+    def _normalize_segmentation_mode(self, raw_mode: Any) -> str:
+        """Разрешает режим сегментации к конкретному ('onnx' или 'hsv')."""
         raw = str(raw_mode or "auto").strip().lower()
-        return raw if raw in ("auto", "onnx", "hsv") else "auto"
+        if raw == "hsv":
+            return "hsv"
+        caps = self._get_vision_capabilities()
+        if raw == "onnx":
+            if caps is not None and not caps.get("onnx_available", False):
+                reason = caps.get("onnx_unavailable_reason") or "ONNX недоступен"
+                logger.warning(
+                    f"Режим сегментации 'onnx' недоступен ({reason}). Используется HSV-пайплайн."
+                )
+                return "hsv"
+            return "onnx"
+        if caps is not None:
+            return "onnx" if caps.get("onnx_available") else "hsv"
+        return "hsv"
+
+    def _on_live_segmentation_mode_changed(self, hw_id: str, seg_mode: str) -> None:
+        """Синхронизирует актуальный режим сегментации из LiveStreamManager в кэш оркестратора."""
+        if not hw_id:
+            return
+        norm = self._normalize_segmentation_mode(seg_mode)
+        self._camera_segmentation_modes[hw_id] = norm
+        self._seg_mode_updated_at[hw_id] = time.monotonic()
 
     def _sync_segmentation_modes_from_installations(
-        self, installations: list[Any]
+        self,
+        installations: list[Any],
+        hb_started_at: float | None = None,
     ) -> None:
         """Синхронизирует сохранённые режимы сегментации камер из ответа сервера."""
         for inst in installations:
@@ -1207,9 +1281,15 @@ class EdgeOrchestrator:
             if not isinstance(modes_map, dict):
                 continue
             for hw_id, raw_mode in modes_map.items():
-                norm = self._normalize_segmentation_mode(raw_mode)
-                if self._last_server_segmentation_modes.get(hw_id) != norm:
-                    self._last_server_segmentation_modes[hw_id] = norm
+                server_raw = str(raw_mode or "").strip().lower()
+                if (
+                    hb_started_at is not None
+                    and self._seg_mode_updated_at.get(hw_id, 0.0) > hb_started_at
+                ):
+                    continue
+                if self._last_server_segmentation_modes.get(hw_id) != server_raw:
+                    norm = self._normalize_segmentation_mode(raw_mode)
+                    self._last_server_segmentation_modes[hw_id] = server_raw
                     self._camera_segmentation_modes[hw_id] = norm
                     if (
                         getattr(self.live_stream, "is_running", False)
@@ -1226,15 +1306,19 @@ class EdgeOrchestrator:
         ):
             live_mode = getattr(self.live_stream, "segmentation_mode", None)
             if isinstance(live_mode, str) and live_mode in ("auto", "onnx", "hsv"):
-                return live_mode
+                norm_live = self._normalize_segmentation_mode(live_mode)
+                self._camera_segmentation_modes[cam_hw_id] = norm_live
+                return norm_live
         if cam_hw_id in self._camera_segmentation_modes:
-            return self._camera_segmentation_modes[cam_hw_id]
+            return self._normalize_segmentation_mode(
+                self._camera_segmentation_modes[cam_hw_id]
+            )
         modes_map = getattr(inst, "camera_segmentation_modes", None)
         if isinstance(modes_map, dict) and cam_hw_id in modes_map:
             norm = self._normalize_segmentation_mode(modes_map[cam_hw_id])
             self._camera_segmentation_modes[cam_hw_id] = norm
             return norm
-        return "auto"
+        return self._normalize_segmentation_mode("auto")
 
     def _prepare_capture_rgb(
         self, inst: Any, cam_hw_id: str, raw_bytes: bytes
@@ -1264,7 +1348,46 @@ class EdgeOrchestrator:
             return
 
         self._update_live_camera_context(hw_id, inst=cmd.installation)
-        success = self.live_stream.start(hw_id, width=w, height=h, pixel_format=fmt)
+
+        raw_seg = payload.get("segmentation_mode")
+        inst_seg_map = (
+            getattr(cmd.installation, "camera_segmentation_modes", None)
+            if cmd.installation is not None
+            else None
+        )
+        chosen_raw_seg: Any = None
+        if raw_seg is not None:
+            chosen_raw_seg = raw_seg
+        elif isinstance(inst_seg_map, dict) and hw_id in inst_seg_map:
+            chosen_raw_seg = inst_seg_map[hw_id]
+        elif hw_id in self._camera_segmentation_modes:
+            chosen_raw_seg = self._camera_segmentation_modes[hw_id]
+        else:
+            for item in self.active_installations:
+                m_map = getattr(item, "camera_segmentation_modes", None)
+                if isinstance(m_map, dict) and hw_id in m_map:
+                    chosen_raw_seg = m_map[hw_id]
+                    break
+
+        if chosen_raw_seg is not None:
+            norm_seg = self._normalize_segmentation_mode(chosen_raw_seg)
+            self._camera_segmentation_modes[hw_id] = norm_seg
+            if raw_seg is not None or (
+                isinstance(inst_seg_map, dict) and hw_id in inst_seg_map
+            ):
+                self._last_server_segmentation_modes[hw_id] = (
+                    str(chosen_raw_seg).strip().lower()
+                )
+            self._seg_mode_updated_at[hw_id] = time.monotonic()
+            success = self.live_stream.start(
+                hw_id,
+                width=w,
+                height=h,
+                pixel_format=fmt,
+                segmentation_mode=norm_seg,
+            )
+        else:
+            success = self.live_stream.start(hw_id, width=w, height=h, pixel_format=fmt)
 
         raw_rgb = payload.get("rgb")
         if isinstance(raw_rgb, dict):
@@ -1283,34 +1406,6 @@ class EdgeOrchestrator:
             self.live_stream.set_rgb_gains(*norm_rgb)
         elif hw_id in self._camera_rgb:
             self.live_stream.set_rgb_gains(*self._camera_rgb[hw_id])
-
-        raw_seg = payload.get("segmentation_mode")
-        if raw_seg is not None:
-            norm_seg = self._normalize_segmentation_mode(raw_seg)
-            self._camera_segmentation_modes[hw_id] = norm_seg
-            self._last_server_segmentation_modes[hw_id] = norm_seg
-            if hasattr(self.live_stream, "set_segmentation_mode"):
-                self.live_stream.set_segmentation_mode(norm_seg)
-        elif (
-            cmd.installation
-            and isinstance(
-                getattr(cmd.installation, "camera_segmentation_modes", None), dict
-            )
-            and hw_id in cmd.installation.camera_segmentation_modes
-        ):
-            norm_seg = self._normalize_segmentation_mode(
-                cmd.installation.camera_segmentation_modes[hw_id]
-            )
-            self._camera_segmentation_modes[hw_id] = norm_seg
-            self._last_server_segmentation_modes[hw_id] = norm_seg
-            if hasattr(self.live_stream, "set_segmentation_mode"):
-                self.live_stream.set_segmentation_mode(norm_seg)
-        elif hw_id in self._camera_segmentation_modes and hasattr(
-            self.live_stream, "set_segmentation_mode"
-        ):
-            self.live_stream.set_segmentation_mode(
-                self._camera_segmentation_modes[hw_id]
-            )
 
         st = "done" if success else "error"
         msg = (
@@ -1343,6 +1438,12 @@ class EdgeOrchestrator:
 
     def _handle_stop_live(self, cmd: CommandItem) -> None:
         """Обработка команды STOP_LIVE."""
+        active_cam = getattr(self.live_stream, "active_camera_id", None)
+        live_seg = getattr(self.live_stream, "segmentation_mode", None)
+        if active_cam and isinstance(live_seg, str) and live_seg in ("onnx", "hsv"):
+            self._camera_segmentation_modes[active_cam] = (
+                self._normalize_segmentation_mode(live_seg)
+            )
         self.live_stream.stop()
         self.client.send_command_result(
             cmd.id,
@@ -1397,7 +1498,10 @@ class EdgeOrchestrator:
             norm_seg = self._normalize_segmentation_mode(seg_mode_raw)
             if hw_id:
                 self._camera_segmentation_modes[hw_id] = norm_seg
-                self._last_server_segmentation_modes[hw_id] = norm_seg
+                self._last_server_segmentation_modes[hw_id] = (
+                    str(seg_mode_raw).strip().lower()
+                )
+                self._seg_mode_updated_at[hw_id] = time.monotonic()
             if (
                 not hw_id
                 or getattr(self.live_stream, "active_camera_id", None) in (None, hw_id)
@@ -1772,6 +1876,8 @@ class EdgeOrchestrator:
             debug_lines.append(
                 f"[TEST_INTERVAL={self.config.test_capture_interval_sec}s]"
             )
+        elif self.config.hardware_mode == "mock":
+            debug_lines.append(f"[MOCK_INTERVAL={self.mock_capture_interval_sec}s]")
         debug_lines.append(
             f"Scheduled capture completed for {len(self.active_installations)} installations ({total_captured} frames)"
         )
@@ -1782,24 +1888,36 @@ class EdgeOrchestrator:
         self.trigger_async_flush()
         return debug_log
 
+    def _run_interval_scheduler_loop(self, *, use_mock_interval: bool) -> None:
+        """Выполняет периодическую автосъемку по интервалу в секундах."""
+        last_run = time.monotonic()
+        err_label = "режима эмуляции" if use_mock_interval else "по тестовому интервалу"
+        while self.running.is_set():
+            time.sleep(0.5)
+            if not self.running.is_set():
+                break
+            raw_interval = (
+                self.mock_capture_interval_sec
+                if use_mock_interval
+                else (self.config.test_capture_interval_sec or 10)
+            )
+            interval_sec = float(max(1, raw_interval))
+            now_t = time.monotonic()
+            if now_t - last_run >= interval_sec:
+                last_run = now_t
+                try:
+                    self.trigger_scheduled_capture()
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(f"Исключение в автосъемке {err_label}: {exc}")
+
     def _scheduler_loop(self) -> None:
-        """Фоновый цикл плановой автосъемки: по тестовому интервалу в секундах или по часовой сетке UTC."""
+        """Фоновый цикл плановой автосъемки: интервал эмуляции/теста в секундах или часовая сетка UTC."""
+        if self.config.hardware_mode == "mock":
+            self._run_interval_scheduler_loop(use_mock_interval=True)
+            return
+
         if self.config.test_capture_interval_sec is not None:
-            interval_sec = float(self.config.test_capture_interval_sec)
-            last_run = time.time()
-            while self.running.is_set():
-                time.sleep(0.5)
-                if not self.running.is_set():
-                    break
-                now_t = time.time()
-                if now_t - last_run >= interval_sec:
-                    last_run = now_t
-                    try:
-                        self.trigger_scheduled_capture()
-                    except Exception as exc:  # noqa: BLE001
-                        logger.error(
-                            f"Исключение в автосъемке по тестовому интервалу: {exc}"
-                        )
+            self._run_interval_scheduler_loop(use_mock_interval=False)
             return
 
         while self.running.is_set():

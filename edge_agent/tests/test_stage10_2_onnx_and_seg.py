@@ -262,11 +262,15 @@ def test_auto_rgb_gains_neutral_white_balance_without_red_shift():
 
 def test_orchestrator_and_live_stream_sync_segmentation_mode(tmp_path: Path):
     """EdgeOrchestrator и LiveStreamManager синхронизируют segmentation_mode из heartbeat/команд и передают в CV."""
+    model_file = tmp_path / "plant_seg.onnx"
+    model_file.write_bytes(b"fake-onnx")
+
     cfg = load_config(None)
     cfg.edge_api_key = "k"
     cfg.hardware_mode = "mock"
     cfg.mock_cameras = True
     cfg.offline_queue_dir = tmp_path / "queue"
+    cfg.model_path = model_file
 
     mock_client = MagicMock()
     mock_client.send_heartbeat.return_value = HeartbeatResponse(
@@ -285,49 +289,56 @@ def test_orchestrator_and_live_stream_sync_segmentation_mode(tmp_path: Path):
     )
     mock_client.upload_capture.return_value = (201, {"capture_id": 1})
 
-    orch = EdgeOrchestrator(config=cfg, client=mock_client)
-    orch.live_stream.is_running = True
-    orch.live_stream.active_camera_id = "cam-seg-1"
-    orch.perform_heartbeat()
-    assert orch.live_stream.segmentation_mode == "hsv"
+    with (
+        patch("edge_agent.vision.ORT_AVAILABLE", True),
+        patch("edge_agent.vision.ort", MagicMock()),
+    ):
+        orch = EdgeOrchestrator(config=cfg, client=mock_client)
+        orch.live_stream.is_running = True
+        orch.live_stream.active_camera_id = "cam-seg-1"
+        orch.perform_heartbeat()
+        assert orch.live_stream.segmentation_mode == "hsv"
 
-    # SET_CAMERA_CONTROLS переключает segmentation_mode на 'onnx' в реальном времени
-    orch.handle_command(
-        CommandItem(
-            id=11,
-            command_type="SET_CAMERA_CONTROLS",
-            payload={"camera_hardware_id": "cam-seg-1", "segmentation_mode": "onnx"},
-        )
-    )
-    assert orch.live_stream.segmentation_mode == "onnx"
-
-    # SNAP и плановая съёмка передают segmentation_mode в vision.process_capture
-    with patch.object(
-        orch.vision, "process_capture", wraps=orch.vision.process_capture
-    ) as spy_pc:
+        # SET_CAMERA_CONTROLS переключает segmentation_mode на 'onnx' в реальном времени
         orch.handle_command(
             CommandItem(
-                id=12,
-                command_type="SNAP",
-                installation=CommandInstallation(
-                    id=1,
-                    name="Box 1",
-                    light_gpio_pin=4,
-                    flash_gpio_pin=5,
-                    camera_hardware_ids=["cam-seg-1"],
-                    camera_segmentation_modes={"cam-seg-1": "onnx"},
-                ),
+                id=11,
+                command_type="SET_CAMERA_CONTROLS",
+                payload={
+                    "camera_hardware_id": "cam-seg-1",
+                    "segmentation_mode": "onnx",
+                },
             )
         )
-        assert spy_pc.call_args.kwargs["segmentation_mode"] == "onnx"
+        assert orch.live_stream.segmentation_mode == "onnx"
 
-        orch.live_stream.set_segmentation_mode("hsv")
-        orch.trigger_scheduled_capture()
-        assert spy_pc.call_args.kwargs["segmentation_mode"] == "hsv"
+        # SNAP и плановая съёмка передают segmentation_mode в vision.process_capture
+        with patch.object(
+            orch.vision, "process_capture", wraps=orch.vision.process_capture
+        ) as spy_pc:
+            orch.handle_command(
+                CommandItem(
+                    id=12,
+                    command_type="SNAP",
+                    installation=CommandInstallation(
+                        id=1,
+                        name="Box 1",
+                        light_gpio_pin=4,
+                        flash_gpio_pin=5,
+                        camera_hardware_ids=["cam-seg-1"],
+                        camera_segmentation_modes={"cam-seg-1": "onnx"},
+                    ),
+                )
+            )
+            assert spy_pc.call_args.kwargs["segmentation_mode"] == "onnx"
 
-    # LiveStreamManager обновляет segmentation_mode из ответа send_live_frame
+            orch.live_stream.set_segmentation_mode("hsv")
+            orch.trigger_scheduled_capture()
+            assert spy_pc.call_args.kwargs["segmentation_mode"] == "hsv"
+
+    # LiveStreamManager обновляет segmentation_mode и при невалидном значении разрешает в дефолт ('hsv')
     mgr = LiveStreamManager(mode="mock", mock_cameras=True, client=MagicMock())
     mgr.set_segmentation_mode("onnx")
     assert mgr.segmentation_mode == "onnx"
     mgr.set_segmentation_mode("invalid")
-    assert mgr.segmentation_mode == "auto"
+    assert mgr.segmentation_mode == "hsv"
