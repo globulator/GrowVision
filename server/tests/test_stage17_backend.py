@@ -571,6 +571,17 @@ def test_vk_normalization_and_fetch_profile(monkeypatch: pytest.MonkeyPatch):
             status_code=200,
             text='<html><body class="profile_deleted">Пользователь удалён</body></html>',
         ),
+        SimpleNamespace(
+            status_code=200,
+            text=(
+                "<html><head><title>ВКонтакте | ВКонтакте</title></head>"
+                "<body><div>Страница удалена</div></body></html>"
+            ),
+        ),
+        SimpleNamespace(
+            status_code=200,
+            text="<html><head><title>Страница не найдена | ВКонтакте</title></head></html>",
+        ),
     ):
         monkeypatch.setattr(
             "server.core.auth_service.httpx.get",
@@ -580,6 +591,57 @@ def test_vk_normalization_and_fetch_profile(monkeypatch: pytest.MonkeyPatch):
             AuthService.fetch_vk_profile("@no_such_vk")
         assert exc_deleted.value.status_code == 400
         assert exc_deleted.value.detail == "Страница ВКонтакте не найдена"
+
+
+def test_vk_deleted_markers_ignored_inside_script_and_style(
+    stage17_env, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Маркеры удаления внутри <script>/<style> при generic title не вызывают ложный 400."""
+    script_bundle_html = (
+        "<html><head><title>ВКонтакте | ВКонтакте</title>"
+        '<style>.deleted::after { content: "Страница удалена"; }</style></head>'
+        '<body><script>var lang = {"deleted": "Страница удалена"};</script></body></html>'
+    )
+    monkeypatch.setattr(
+        "server.core.auth_service.httpx.get",
+        lambda url, **kwargs: SimpleNamespace(status_code=200, text=script_bundle_html),
+    )
+    assert AuthService.fetch_vk_profile("@script_bundle_vk") == (None, None)
+
+    r_cont = client.post(
+        "/api/auth/web/continue",
+        json={"vk": "https://vk.com/script_bundle_vk", "access_code": BIO_PASSWORD},
+    )
+    assert r_cont.status_code == 200
+    cont_data = r_cont.json()
+    assert cont_data["status"] == "needs_registration"
+    assert cont_data["action"] == "register"
+    assert cont_data["vk_handle"] == "@script_bundle_vk"
+    assert cont_data["first_name"] is None
+    assert cont_data["last_name"] is None
+
+    # Явный видимый текст удаления вне <script>/<style> и HTTP 404/410 по-прежнему дают 400
+    for bad_resp in (
+        SimpleNamespace(status_code=404, text="<html><title>404</title></html>"),
+        SimpleNamespace(status_code=410, text="<html><title>410</title></html>"),
+        SimpleNamespace(
+            status_code=200,
+            text=(
+                "<html><head><title>ВКонтакте | ВКонтакте</title></head>"
+                "<body><div>Страница удалена</div></body></html>"
+            ),
+        ),
+    ):
+        monkeypatch.setattr(
+            "server.core.auth_service.httpx.get",
+            lambda url, _r=bad_resp, **kwargs: _r,
+        )
+        r_bad = client.post(
+            "/api/auth/web/continue",
+            json={"vk": "@deleted_vk", "access_code": BIO_PASSWORD},
+        )
+        assert r_bad.status_code == 400
+        assert r_bad.json()["detail"] == "Страница ВКонтакте не найдена"
 
 
 def test_vk_continue_and_register_fallback_on_generic_title_and_network_error(
