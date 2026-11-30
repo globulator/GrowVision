@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import colorsys
 import re
-from typing import Any
+from typing import Any, Literal
 
 DEFAULT_COLOR_HEX = "#FFFFFF"
+PinMode = Literal["relay", "pwm"]
+DEFAULT_SINGLE_PIN_MODE: PinMode = "relay"
+DEFAULT_RGB_PIN_MODE: PinMode = "pwm"
 
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{6}$")
 _INT_STR_RE = re.compile(r"^-?\d+$")
@@ -188,3 +191,67 @@ def rainbow_hex_steps(steps: int = 36) -> list[str]:
     # H от 0° (красный) до 300° (фиолетовый/пурпурный)
     max_hue = 300.0 / 360.0
     return [hsv_to_hex((i / (count - 1)) * max_hue, 1.0, 1.0) for i in range(count)]
+
+
+def normalize_pin_mode(
+    value: Any,
+    *,
+    pins_count: int = 1,
+    default: str | None = None,
+) -> PinMode:
+    """Нормализует режим работы GPIO-пинов ('relay' или 'pwm') с фолбэком по числу пинов."""
+    fallback: PinMode = (
+        normalize_pin_mode(default, pins_count=pins_count)
+        if default is not None
+        else (DEFAULT_RGB_PIN_MODE if pins_count == 3 else DEFAULT_SINGLE_PIN_MODE)
+    )
+    if value is None:
+        return fallback
+    if not isinstance(value, str):
+        raise TypeError(
+            f"Некорректный режим пинов: {value!r}. Ожидается 'relay' или 'pwm'"
+        )
+    norm = value.strip().lower()
+    if not norm:
+        return fallback
+    if norm == "relay":
+        return "relay"
+    if norm == "pwm":
+        return "pwm"
+    raise ValueError(
+        f"Некорректный режим пинов: '{value}'. Допустимые значения: 'relay', 'pwm'"
+    )
+
+
+def clamp_brightness(value: Any, default: int = 100) -> int:
+    """Ограничивает яркость целым числом в диапазоне 0..100 с безопасным фолбэком."""
+    safe_default = max(0, min(100, int(default)))
+    if value is None or isinstance(value, bool):
+        return safe_default
+    try:
+        numeric = round(float(value))
+    except (TypeError, ValueError):
+        return safe_default
+    return max(0, min(100, numeric))
+
+
+def validate_brightness(value: Any) -> int:
+    """Строго валидирует яркость для API: целое число от 0 до 100."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("Яркость должна быть целым числом от 0 до 100")
+    if not (0 <= value <= 100):
+        raise ValueError("Яркость должна быть в диапазоне от 0 до 100")
+    return value
+
+
+def relay_rgb_cycle_steps() -> list[tuple[bool, bool, bool]]:
+    """Возвращает 6 цветных шагов RGB-цикла для реле и финальный шаг Выкл."""
+    return [
+        (True, False, False),
+        (True, True, False),
+        (False, True, False),
+        (False, True, True),
+        (False, False, True),
+        (True, False, True),
+        (False, False, False),
+    ]

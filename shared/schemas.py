@@ -1,11 +1,14 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from shared.pins import (
     DEFAULT_COLOR_HEX,
+    PinMode,
+    clamp_brightness,
     normalize_hex_color,
+    normalize_pin_mode,
     parse_gpio_pins,
 )
 
@@ -70,6 +73,36 @@ class HeartbeatRequest(BaseModel):
 Heartbeat = HeartbeatRequest
 
 
+def _pre_normalize_pin_mode(value: Any) -> PinMode | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return normalize_pin_mode(value)
+
+
+def _normalize_installation_channels(inst: Any) -> Any:
+    if not inst.light_pins:
+        inst.light_pins = parse_gpio_pins(
+            inst.light_gpio_pin, field_label="light_gpio_pin"
+        )
+    if not inst.flash_pins:
+        inst.flash_pins = parse_gpio_pins(
+            inst.flash_gpio_pin, field_label="flash_gpio_pin"
+        )
+    inst.light_color = normalize_hex_color(inst.light_color, default=DEFAULT_COLOR_HEX)
+    inst.flash_color = normalize_hex_color(inst.flash_color, default=DEFAULT_COLOR_HEX)
+    inst.light_pin_mode = normalize_pin_mode(
+        inst.light_pin_mode, pins_count=len(inst.light_pins)
+    )
+    inst.flash_pin_mode = normalize_pin_mode(
+        inst.flash_pin_mode, pins_count=len(inst.flash_pins)
+    )
+    inst.light_brightness = clamp_brightness(inst.light_brightness, default=100)
+    inst.flash_brightness = clamp_brightness(inst.flash_brightness, default=100)
+    return inst
+
+
 class HeartbeatActiveInstallation(BaseModel):
     """Конфигурация активной установки в ответе на heartbeat."""
 
@@ -82,6 +115,10 @@ class HeartbeatActiveInstallation(BaseModel):
     flash_pins: list[int] = Field(default_factory=list)
     light_color: str = DEFAULT_COLOR_HEX
     flash_color: str = DEFAULT_COLOR_HEX
+    light_pin_mode: PinMode | None = None
+    flash_pin_mode: PinMode | None = None
+    light_brightness: int = Field(default=100, ge=0, le=100)
+    flash_brightness: int = Field(default=100, ge=0, le=100)
     camera_hardware_ids: list[str] = Field(default_factory=list)
     capture_delay_sec: float | None = None
     name: str | None = None
@@ -92,23 +129,14 @@ class HeartbeatActiveInstallation(BaseModel):
     light_state: bool = True
     flash_state: bool = False
 
+    @field_validator("light_pin_mode", "flash_pin_mode", mode="before")
+    @classmethod
+    def _validate_pin_mode(cls, value: Any) -> PinMode | None:
+        return _pre_normalize_pin_mode(value)
+
     @model_validator(mode="after")
     def _normalize_pins_and_colors(self) -> "HeartbeatActiveInstallation":
-        if not self.light_pins:
-            self.light_pins = parse_gpio_pins(
-                self.light_gpio_pin, field_label="light_gpio_pin"
-            )
-        if not self.flash_pins:
-            self.flash_pins = parse_gpio_pins(
-                self.flash_gpio_pin, field_label="flash_gpio_pin"
-            )
-        self.light_color = normalize_hex_color(
-            self.light_color, default=DEFAULT_COLOR_HEX
-        )
-        self.flash_color = normalize_hex_color(
-            self.flash_color, default=DEFAULT_COLOR_HEX
-        )
-        return self
+        return _normalize_installation_channels(self)
 
 
 class HeartbeatResponse(BaseModel):
@@ -140,6 +168,10 @@ class CommandInstallation(BaseModel):
     flash_pins: list[int] = Field(default_factory=list)
     light_color: str = DEFAULT_COLOR_HEX
     flash_color: str = DEFAULT_COLOR_HEX
+    light_pin_mode: PinMode | None = None
+    flash_pin_mode: PinMode | None = None
+    light_brightness: int = Field(default=100, ge=0, le=100)
+    flash_brightness: int = Field(default=100, ge=0, le=100)
     camera_hardware_ids: list[str] = Field(default_factory=list)
     capture_delay_sec: float | None = None
     name: str | None = None
@@ -150,23 +182,14 @@ class CommandInstallation(BaseModel):
     light_state: bool = True
     flash_state: bool = False
 
+    @field_validator("light_pin_mode", "flash_pin_mode", mode="before")
+    @classmethod
+    def _validate_pin_mode(cls, value: Any) -> PinMode | None:
+        return _pre_normalize_pin_mode(value)
+
     @model_validator(mode="after")
     def _normalize_pins_and_colors(self) -> "CommandInstallation":
-        if not self.light_pins:
-            self.light_pins = parse_gpio_pins(
-                self.light_gpio_pin, field_label="light_gpio_pin"
-            )
-        if not self.flash_pins:
-            self.flash_pins = parse_gpio_pins(
-                self.flash_gpio_pin, field_label="flash_gpio_pin"
-            )
-        self.light_color = normalize_hex_color(
-            self.light_color, default=DEFAULT_COLOR_HEX
-        )
-        self.flash_color = normalize_hex_color(
-            self.flash_color, default=DEFAULT_COLOR_HEX
-        )
-        return self
+        return _normalize_installation_channels(self)
 
 
 class CommandItem(BaseModel):
