@@ -96,6 +96,20 @@ export function openLoginModal() {
 
   setInlineError('login-form-error', '');
   setInlineError('reg-form-error', '');
+  const fnInput = document.getElementById('reg-first-name');
+  const lnInput = document.getElementById('reg-last-name');
+  const nameHint = document.getElementById('reg-name-hint');
+  if (fnInput) {
+    fnInput.disabled = false;
+    fnInput.readOnly = false;
+  }
+  if (lnInput) {
+    lnInput.disabled = false;
+    lnInput.readOnly = false;
+  }
+  if (nameHint) {
+    nameHint.textContent = '';
+  }
   resetPasswordToggle();
   setAuthStep(1);
 
@@ -158,8 +172,13 @@ async function handleContinueSubmit(e) {
 
       const vkLink = document.getElementById('reg-vk-link');
       const roleHint = document.getElementById('reg-role-hint');
+      const nameHint = document.getElementById('reg-name-hint');
       const fnInput = document.getElementById('reg-first-name');
       const lnInput = document.getElementById('reg-last-name');
+
+      const firstName = res.first_name || '';
+      const lastName = res.last_name || '';
+      const hasVkName = Boolean(firstName.trim() || lastName.trim());
 
       if (vkLink) {
         vkLink.textContent = pendingRegistration.vk_handle;
@@ -168,8 +187,21 @@ async function handleContinueSubmit(e) {
       if (roleHint) {
         roleHint.textContent = formatRoleTitle(pendingRegistration.role);
       }
-      if (fnInput) fnInput.value = res.first_name || '';
-      if (lnInput) lnInput.value = res.last_name || '';
+      if (fnInput) {
+        fnInput.disabled = false;
+        fnInput.readOnly = false;
+        fnInput.value = firstName;
+      }
+      if (lnInput) {
+        lnInput.disabled = false;
+        lnInput.readOnly = false;
+        lnInput.value = lastName;
+      }
+      if (nameHint) {
+        nameHint.textContent = hasVkName
+          ? 'Имя и фамилия подтянуты из ВКонтакте (можно изменить)'
+          : 'Не удалось автоматически получить имя из ВКонтакте — введите вручную';
+      }
 
       setInlineError('reg-form-error', '');
       setAuthStep(2);
