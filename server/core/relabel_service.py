@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from server.api import edge as edge_api
 from server.api.deps import format_utc_z
-from server.core.area import calculate_area_display
+from server.core.area import calculate_capture_area_display
 from server.core.cv_calibration_service import (
     get_cv_weights_state,
     save_cv_weights_state,
@@ -96,16 +96,21 @@ def _try_inprocess_vision_relabel(
     *,
     raw_bytes: bytes,
     weights_state: dict[str, Any],
+    plant_count: int | None = None,
+    area_direction: str | None = None,
+    area_value: float | None = None,
     aruco_size_mm: float | None,
     inst_name: str | None,
     culture_name: str | None,
     camera_name: str | None,
     captured_at: str | None,
     segmentation_mode: str,
-) -> tuple[bytes | None, list[dict[str, Any]] | None, float | None]:
+) -> tuple[
+    bytes | None, list[dict[str, Any]] | None, float | None, dict[str, Any] | None
+]:
     """Пробует запустить VisionPipeline напрямую, если в текущем Python есть cv2."""
     if importlib.util.find_spec("cv2") is None:
-        return None, None, None
+        return None, None, None, None
 
     try:
         from edge_agent.vision.pipeline import VisionPipeline
@@ -117,9 +122,44 @@ def _try_inprocess_vision_relabel(
             kwargs["cv_weights"] = weights
         elif "weights" in init_params:
             kwargs["weights"] = weights
+        if "mock_mode" in init_params:
+            kwargs["mock_mode"] = False
         pipeline = VisionPipeline(**kwargs)
-        if hasattr(pipeline, "set_cv_weights"):
+        if hasattr(pipeline, "set_weights_state"):
+            pipeline.set_weights_state(weights_state, persist=False)
+        elif hasattr(pipeline, "set_cv_weights"):
             pipeline.set_cv_weights(weights)
+
+        if hasattr(pipeline, "relabel_capture"):
+            rel_params = inspect.signature(pipeline.relabel_capture).parameters
+            rel_kwargs: dict[str, Any] = {
+                "plant_count": plant_count,
+                "area_direction": area_direction,
+                "area_value": area_value,
+                "weights_state": weights_state,
+                "feedback_already_applied": True,
+                "inst_name": inst_name,
+                "culture_name": culture_name,
+                "camera_name": camera_name,
+                "captured_at": captured_at,
+                "aruco_size_mm": aruco_size_mm,
+                "segmentation_mode": segmentation_mode,
+                "persist": False,
+            }
+            if not any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in rel_params.values()
+            ):
+                rel_kwargs = {k: v for k, v in rel_kwargs.items() if k in rel_params}
+            annotated_bytes, aruco_area, measurements, updated_state = (
+                pipeline.relabel_capture(raw_bytes, **rel_kwargs)
+            )
+            if annotated_bytes:
+                return (
+                    bytes(annotated_bytes),
+                    [_measurement_to_dict(m) for m in (measurements or [])],
+                    float(aruco_area) if aruco_area is not None else None,
+                    updated_state if isinstance(updated_state, dict) else None,
+                )
 
         proc_params = inspect.signature(pipeline.process_capture).parameters
         proc_kwargs: dict[str, Any] = {
@@ -141,26 +181,32 @@ def _try_inprocess_vision_relabel(
                 bytes(annotated_bytes),
                 [_measurement_to_dict(m) for m in (measurements or [])],
                 float(aruco_area) if aruco_area is not None else None,
+                None,
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("In-process VisionPipeline relabel недоступен: %s", exc)
-    return None, None, None
+    return None, None, None, None
 
 
 def _try_cli_vision_relabel(
     *,
     raw_path: Path,
     weights_state: dict[str, Any],
+    plant_count: int | None = None,
+    area_direction: str | None = None,
+    area_value: float | None = None,
     aruco_size_mm: float | None,
     inst_name: str | None,
     culture_name: str | None,
     camera_name: str | None,
     captured_at: str | None,
     segmentation_mode: str,
-) -> tuple[bytes | None, list[dict[str, Any]] | None, float | None]:
+) -> tuple[
+    bytes | None, list[dict[str, Any]] | None, float | None, dict[str, Any] | None
+]:
     """Пробует запустить edge_agent/.venv/bin/python -m edge_agent.vision.relabel_cli."""
     if not EDGE_VENV_PYTHON.is_file() or not RELABEL_CLI_PATH.is_file():
-        return None, None, None
+        return None, None, None, None
 
     try:
         with tempfile.TemporaryDirectory() as tmp_dir_str:
@@ -175,15 +221,22 @@ def _try_cli_vision_relabel(
                 str(EDGE_VENV_PYTHON),
                 "-m",
                 "edge_agent.vision.relabel_cli",
-                "--raw",
+                "--raw-path",
                 str(raw_path),
-                "--output",
+                "--out-path",
                 str(out_path),
-                "--weights",
+                "--weights-json",
                 str(weights_path),
                 "--segmentation-mode",
                 segmentation_mode,
+                "--feedback-applied",
             ]
+            if plant_count is not None:
+                cmd.extend(["--plant-count", str(plant_count)])
+            if area_direction:
+                cmd.extend(["--area-direction", area_direction])
+            if area_value is not None:
+                cmd.extend(["--area-value", str(area_value)])
             if aruco_size_mm is not None:
                 cmd.extend(["--aruco-size-mm", str(aruco_size_mm)])
             if inst_name:
@@ -209,14 +262,15 @@ def _try_cli_vision_relabel(
                     proc.returncode,
                     proc.stderr.strip(),
                 )
-                return None, None, None
+                return None, None, None, None
 
             annotated_bytes = out_path.read_bytes()
             if not annotated_bytes:
-                return None, None, None
+                return None, None, None, None
 
             parsed_meas: list[dict[str, Any]] | None = None
             parsed_aruco: float | None = None
+            parsed_weights_state: dict[str, Any] | None = None
             stdout_txt = proc.stdout.strip()
             if stdout_txt:
                 with contextlib.suppress(Exception):
@@ -229,28 +283,38 @@ def _try_cli_vision_relabel(
                             ]
                         if payload.get("aruco_area_px") is not None:
                             parsed_aruco = float(payload["aruco_area_px"])
-            return annotated_bytes, parsed_meas, parsed_aruco
+                        if isinstance(payload.get("weights_state"), dict):
+                            parsed_weights_state = payload["weights_state"]
+            return annotated_bytes, parsed_meas, parsed_aruco, parsed_weights_state
     except Exception as exc:  # noqa: BLE001
         logger.warning("Ошибка запуска edge_agent.vision.relabel_cli: %s", exc)
-    return None, None, None
+    return None, None, None, None
 
 
 def _run_vision_relabel(
     *,
     raw_path: Path,
     weights_state: dict[str, Any],
+    plant_count: int | None = None,
+    area_direction: str | None = None,
+    area_value: float | None = None,
     aruco_size_mm: float | None = None,
     inst_name: str | None = None,
     culture_name: str | None = None,
     camera_name: str | None = None,
     captured_at: str | None = None,
     segmentation_mode: str = "auto",
-) -> tuple[bytes | None, list[dict[str, Any]] | None, float | None]:
+) -> tuple[
+    bytes | None, list[dict[str, Any]] | None, float | None, dict[str, Any] | None
+]:
     """Выполняет переразметку через VisionPipeline (cv2) или relabel_cli; при отсутствии возвращает None."""
     raw_bytes = raw_path.read_bytes()
-    ann_bytes, meas, aruco_area = _try_inprocess_vision_relabel(
+    ann_bytes, meas, aruco_area, updated_state = _try_inprocess_vision_relabel(
         raw_bytes=raw_bytes,
         weights_state=weights_state,
+        plant_count=plant_count,
+        area_direction=area_direction,
+        area_value=area_value,
         aruco_size_mm=aruco_size_mm,
         inst_name=inst_name,
         culture_name=culture_name,
@@ -259,11 +323,14 @@ def _run_vision_relabel(
         segmentation_mode=segmentation_mode,
     )
     if ann_bytes is not None:
-        return ann_bytes, meas, aruco_area
+        return ann_bytes, meas, aruco_area, updated_state
 
     return _try_cli_vision_relabel(
         raw_path=raw_path,
         weights_state=weights_state,
+        plant_count=plant_count,
+        area_direction=area_direction,
+        area_value=area_value,
         aruco_size_mm=aruco_size_mm,
         inst_name=inst_name,
         culture_name=culture_name,
@@ -273,65 +340,230 @@ def _run_vision_relabel(
     )
 
 
-def _render_pil_fallback_annotation(
+def _draw_bottom_hud(
+    draw: ImageDraw.ImageDraw,
+    w: int,
+    h: int,
+    *,
+    plants_count: int,
+    area_str: str,
+) -> None:
+    """Рисует нижний HUD ('Обнаружено кустов' и 'Площадь') в стиле annotation.py."""
+    scale_ref = min(w, h)
+    font_size = max(13, round(scale_ref / 45.0))
+    stroke_w = max(1, round(font_size / 10.0))
+    main_font = _load_font(font_size)
+    margin = max(12, round(scale_ref * 0.025))
+
+    rgb_white = (255, 255, 255)
+    rgb_yellow = (235, 235, 0)
+    rgb_dark = (15, 15, 15)
+
+    plants_count_str = f"Обнаружено кустов: {plants_count}"
+    bbox_cnt = draw.textbbox(
+        (0, 0), plants_count_str, font=main_font, stroke_width=stroke_w
+    )
+    th_cnt = bbox_cnt[3] - bbox_cnt[1]
+    draw.text(
+        (margin, h - margin - th_cnt),
+        plants_count_str,
+        font=main_font,
+        fill=rgb_white,
+        stroke_width=stroke_w,
+        stroke_fill=rgb_dark,
+    )
+
+    text_area = f"Площадь: {area_str}"
+    bbox_area = draw.textbbox((0, 0), text_area, font=main_font, stroke_width=stroke_w)
+    tw_area = bbox_area[2] - bbox_area[0]
+    th_area = bbox_area[3] - bbox_area[1]
+    draw.text(
+        (w - margin - tw_area, h - margin - th_area),
+        text_area,
+        font=main_font,
+        fill=rgb_yellow,
+        stroke_width=stroke_w,
+        stroke_fill=rgb_dark,
+    )
+
+
+def _draw_top_hud(
+    draw: ImageDraw.ImageDraw,
+    w: int,
+    h: int,
+    *,
+    inst_name: str | None = None,
+    culture_name: str | None = None,
+    camera_name: str | None = None,
+    captured_at: str | None = None,
+) -> None:
+    """Рисует верхние углы HUD (Установка/Культура и Камера/Время) в стиле annotation.py."""
+    scale_ref = min(w, h)
+    font_size = max(13, round(scale_ref / 45.0))
+    stroke_w = max(1, round(font_size / 10.0))
+    main_font = _load_font(font_size)
+    margin = max(12, round(scale_ref * 0.025))
+    line_h = font_size + max(4, round(font_size * 0.3))
+    rgb_white = (255, 255, 255)
+    rgb_dark = (15, 15, 15)
+
+    cur_y = margin
+    if inst_name:
+        draw.text(
+            (margin, cur_y),
+            f"Установка: {inst_name}",
+            font=main_font,
+            fill=rgb_white,
+            stroke_width=stroke_w,
+            stroke_fill=rgb_dark,
+        )
+        cur_y += line_h
+    if culture_name:
+        draw.text(
+            (margin, cur_y),
+            f"Культура: {culture_name}",
+            font=main_font,
+            fill=rgb_white,
+            stroke_width=stroke_w,
+            stroke_fill=rgb_dark,
+        )
+
+    cur_y = margin
+    if camera_name:
+        text_cam = f"Камера: {camera_name}"
+        bbox = draw.textbbox((0, 0), text_cam, font=main_font, stroke_width=stroke_w)
+        tw = bbox[2] - bbox[0]
+        draw.text(
+            (w - margin - tw, cur_y),
+            text_cam,
+            font=main_font,
+            fill=rgb_white,
+            stroke_width=stroke_w,
+            stroke_fill=rgb_dark,
+        )
+        cur_y += line_h
+    if captured_at:
+        text_time = f"Время: {captured_at}"
+        bbox = draw.textbbox((0, 0), text_time, font=main_font, stroke_width=stroke_w)
+        tw = bbox[2] - bbox[0]
+        draw.text(
+            (w - margin - tw, cur_y),
+            text_time,
+            font=main_font,
+            fill=rgb_white,
+            stroke_width=stroke_w,
+            stroke_fill=rgb_dark,
+        )
+
+
+def _needs_hud_resync(
+    *,
+    cv_measurements: list[dict[str, Any]] | None,
+    final_measurements: list[dict[str, Any]],
+    aruco_area_px: float | None,
+    aruco_size_mm: float | None,
+) -> bool:
+    """Проверяет, разошлись ли замеры CV и итоговые замеры после _reconcile_measurements."""
+    if cv_measurements is None:
+        return False
+    if len(cv_measurements) != len(final_measurements):
+        return True
+    cv_px = sum(float(m["area_px"]) for m in cv_measurements)
+    final_px = sum(float(m["area_px"]) for m in final_measurements)
+    if abs(cv_px - final_px) > 0.5:
+        return True
+    cv_disp = calculate_capture_area_display(
+        cv_measurements, aruco_area_px, aruco_size_mm
+    )
+    final_disp = calculate_capture_area_display(
+        final_measurements, aruco_area_px, aruco_size_mm
+    )
+    return cv_disp != final_disp
+
+
+def _sync_annotated_hud(
+    annotated_bytes: bytes,
     src_path: Path,
     measurements: list[dict[str, Any]],
     *,
     aruco_area_px: float | None,
     aruco_size_mm: float | None,
 ) -> bytes:
-    """Fallback-отрисовка контуров и подписи через PIL, когда cv2 и relabel_cli недоступны."""
+    """Обновляет нижний HUD на аннотированном кадре, чтобы площадь и счётчик совпадали с БД."""
+    with Image.open(io.BytesIO(annotated_bytes)) as ann_raw:
+        ann_img = ann_raw.convert("RGB")
+    w, h = ann_img.size
+
+    scale_ref = min(w, h)
+    font_size = max(13, round(scale_ref / 45.0))
+    stroke_w = max(1, round(font_size / 10.0))
+    margin = max(12, round(scale_ref * 0.025))
+    band_top = max(0, h - margin - font_size - stroke_w * 2 - 12)
+
+    with Image.open(src_path) as src_raw:
+        src_img = src_raw.convert("RGB")
+        if src_img.size == (w, h):
+            # Восстанавливаем исходный фон в нижних углах, чтобы стереть старый текст HUD без следов
+            left_crop = src_img.crop((0, band_top, w // 2, h))
+            right_crop = src_img.crop((w // 2, band_top, w, h))
+            ann_img.paste(left_crop, (0, band_top))
+            ann_img.paste(right_crop, (w // 2, band_top))
+
+    area_str = (
+        calculate_capture_area_display(measurements, aruco_area_px, aruco_size_mm)
+        or "0 px"
+    )
+    draw = ImageDraw.Draw(ann_img)
+    _draw_bottom_hud(
+        draw,
+        w,
+        h,
+        plants_count=len(measurements),
+        area_str=area_str,
+    )
+
+    out = io.BytesIO()
+    ann_img.save(out, format="JPEG", quality=92)
+    return out.getvalue()
+
+
+def _render_pil_fallback_annotation(
+    src_path: Path,
+    measurements: list[dict[str, Any]],
+    *,
+    aruco_area_px: float | None,
+    aruco_size_mm: float | None,
+    inst_name: str | None = None,
+    culture_name: str | None = None,
+    camera_name: str | None = None,
+    captured_at: str | None = None,
+) -> bytes:
+    """Fallback-отрисовка HUD в стиле annotation.py, когда cv2 и relabel_cli недоступны."""
     with Image.open(src_path) as img:
         rgb = img.convert("RGB")
         w, h = rgb.size
         draw = ImageDraw.Draw(rgb)
-        font = _load_font(max(13, min(20, h // 28)))
 
-        count = len(measurements)
-        total_px = round(sum(float(m["area_px"]) for m in measurements), 1)
-        if count > 0:
-            cols = max(1, math.ceil(math.sqrt(count)))
-            rows = max(1, math.ceil(count / cols))
-            pad_x = max(16, w // 10)
-            pad_y = max(36, h // 6)
-            usable_w = max(40, w - 2 * pad_x)
-            usable_h = max(40, h - 2 * pad_y)
-            cell_w = usable_w / cols
-            cell_h = usable_h / rows
-            for idx, meas in enumerate(measurements):
-                r_idx = idx // cols
-                c_idx = idx % cols
-                cx = pad_x + (c_idx + 0.5) * cell_w
-                cy = pad_y + (r_idx + 0.5) * cell_h
-                half_w = max(10.0, min(cell_w * 0.36, 90.0))
-                half_h = max(10.0, min(cell_h * 0.36, 90.0))
-                x0 = int(max(4, cx - half_w))
-                y0 = int(max(30, cy - half_h))
-                x1 = int(min(w - 4, cx + half_w))
-                y1 = int(min(h - 4, cy + half_h))
-                draw.rounded_rectangle(
-                    [x0, y0, x1, y1],
-                    radius=8,
-                    outline=(110, 255, 140),
-                    width=3,
-                )
-                label = f"#{idx + 1} {round(meas['area_px'])}px"
-                draw.text(
-                    (x0 + 4, max(4, y0 - 16)), label, fill=(140, 255, 160), font=font
-                )
-
-        area_str = (
-            calculate_area_display(
-                total_px if count > 0 else 0.0,
-                aruco_area_px,
-                aruco_size_mm,
-            )
-            or f"{int(total_px)} px"
+        _draw_top_hud(
+            draw,
+            w,
+            h,
+            inst_name=inst_name,
+            culture_name=culture_name,
+            camera_name=camera_name,
+            captured_at=captured_at,
         )
-        header_text = f"Plants: {count} | Area: {area_str} | Relabeled"
-        banner_h = max(26, min(40, h // 10))
-        draw.rectangle([0, 0, w, banner_h], fill=(16, 28, 20))
-        draw.text((10, 5), header_text, fill=(140, 255, 160), font=font)
+        area_str = (
+            calculate_capture_area_display(measurements, aruco_area_px, aruco_size_mm)
+            or "0 px"
+        )
+        _draw_bottom_hud(
+            draw,
+            w,
+            h,
+            plants_count=len(measurements),
+            area_str=area_str,
+        )
 
         out = io.BytesIO()
         rgb.save(out, format="JPEG", quality=92)
@@ -579,17 +811,6 @@ def relabel_capture(
         area_value=area_value,
         capture_id=cap.id,
     )
-    saved_state = save_cv_weights_state(db, new_weights_state)
-
-    db.add(
-        EdgeCommand(
-            command_type="SYNC_CV_WEIGHTS",
-            installation_id=None,
-            is_global=True,
-            payload=json.dumps(saved_state, ensure_ascii=False),
-            status="pending",
-        )
-    )
 
     seg_mode = "auto"
     if cap.camera is not None:
@@ -601,15 +822,43 @@ def relabel_capture(
         if seg_setting and seg_setting.value:
             seg_mode = seg_setting.value
 
-    annotated_bytes, cv_measurements, cv_aruco_area_px = _run_vision_relabel(
+    cam_name = cap.camera.auto_name if cap.camera else None
+    captured_at_str = format_utc_z(cap.captured_at)
+
+    vision_res = _run_vision_relabel(
         raw_path=src_for_vision,
-        weights_state=saved_state,
+        weights_state=new_weights_state,
+        plant_count=plant_count,
+        area_direction=area_direction,
+        area_value=area_value,
         aruco_size_mm=inst.aruco_size_mm,
         inst_name=inst.name,
         culture_name=inst.culture_name,
-        camera_name=cap.camera.auto_name if cap.camera else None,
-        captured_at=format_utc_z(cap.captured_at),
+        camera_name=cam_name,
+        captured_at=captured_at_str,
         segmentation_mode=seg_mode,
+    )
+    if len(vision_res) == 4:
+        annotated_bytes, cv_measurements, cv_aruco_area_px, cv_weights_state = (
+            vision_res
+        )
+    else:
+        annotated_bytes, cv_measurements, cv_aruco_area_px = vision_res
+        cv_weights_state = None
+
+    final_weights_state = (
+        cv_weights_state if isinstance(cv_weights_state, dict) else new_weights_state
+    )
+    saved_state = save_cv_weights_state(db, final_weights_state)
+
+    db.add(
+        EdgeCommand(
+            command_type="SYNC_CV_WEIGHTS",
+            installation_id=None,
+            is_global=True,
+            payload=json.dumps(saved_state, ensure_ascii=False),
+            status="pending",
+        )
     )
 
     if (
@@ -620,10 +869,13 @@ def relabel_capture(
         cap.aruco_area_px = cv_aruco_area_px
 
     effective_aruco_area = cap.aruco_area_px
-    from_cv = cv_measurements is not None
+    use_cv_base = cv_measurements is not None and (
+        len(cv_measurements) > 0 or not existing_measurements or plant_count == 0
+    )
+    from_cv = use_cv_base
     base_list = (
         cv_measurements
-        if cv_measurements is not None
+        if use_cv_base and cv_measurements is not None
         else [_measurement_to_dict(m) for m in existing_measurements]
     )
     final_measurements = _reconcile_measurements(
@@ -639,6 +891,23 @@ def relabel_capture(
 
     if annotated_bytes is None:
         annotated_bytes = _render_pil_fallback_annotation(
+            src_for_vision,
+            final_measurements,
+            aruco_area_px=effective_aruco_area,
+            aruco_size_mm=inst.aruco_size_mm,
+            inst_name=inst.name,
+            culture_name=inst.culture_name,
+            camera_name=cam_name,
+            captured_at=captured_at_str,
+        )
+    elif _needs_hud_resync(
+        cv_measurements=cv_measurements,
+        final_measurements=final_measurements,
+        aruco_area_px=effective_aruco_area,
+        aruco_size_mm=inst.aruco_size_mm,
+    ):
+        annotated_bytes = _sync_annotated_hud(
+            annotated_bytes,
             src_for_vision,
             final_measurements,
             aruco_area_px=effective_aruco_area,
@@ -696,12 +965,10 @@ def relabel_capture(
             total_area_cm2 = round(total_area_px * scale / float(cap.aruco_area_px), 2)
             avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
 
-    meas0 = next((m for m in measurements if m.plant_index == 0), None)
-    area_display = calculate_area_display(
-        meas0.area_px if meas0 else None,
+    area_display = calculate_capture_area_display(
+        measurements,
         cap.aruco_area_px,
         inst.aruco_size_mm,
-        area_cm2=meas0.area_cm2 if meas0 else None,
     )
 
     return {

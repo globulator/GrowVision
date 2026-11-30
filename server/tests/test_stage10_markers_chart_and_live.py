@@ -268,7 +268,7 @@ def test_timelapse_frames_chart_fields_and_units(client: TestClient, test_env):
     assert f1["has_aruco"] is True
     assert f1["total_area_cm2"] == 75.0
     assert f1["avg_area_cm2"] == 37.5
-    assert f1["area_display"] == "50.0 см²"
+    assert f1["area_display"] == "75.0 см²"
 
     assert f2["plants_count"] == 1
     assert f2["total_area_px"] == 3500.0
@@ -276,6 +276,7 @@ def test_timelapse_frames_chart_fields_and_units(client: TestClient, test_env):
     assert f2["has_aruco"] is False
     assert f2["total_area_cm2"] is None
     assert f2["avg_area_cm2"] is None
+    assert f2["area_display"] == "3500 px"
 
 
 def test_marker_svg_endpoints(client: TestClient, test_env):

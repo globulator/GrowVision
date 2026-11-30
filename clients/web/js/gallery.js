@@ -238,7 +238,11 @@ function updateCameraSwitcherUi() {
 }
 
 // Загрузка изображений для текущей камеры и слоя
-async function loadCameraFrames() {
+async function loadCameraFrames({ preserveSelection = false } = {}) {
+  const prevFrame = preserveSelection ? currentCameraFrames[currentFrameIndex] : null;
+  const prevCaptureId = prevFrame ? (prevFrame.capture_id ?? prevFrame.id ?? null) : null;
+  const prevIndex = preserveSelection ? currentFrameIndex : null;
+
   const thisLoadId = ++currentLoadId;
   renderRequestId++;
   galleryFrontImg = null;
@@ -352,8 +356,23 @@ async function loadCameraFrames() {
   }
   updateFpsAndWarnings(totalCount);
 
-  // Открываем последний кадр на паузе и заранее прогреваем начало таймлапса
-  currentFrameIndex = Math.max(0, loadedImages.length - 1);
+  // Открываем последний кадр на паузе (или сохраняем выбранный при переключении слоя)
+  let targetFrameIndex = Math.max(0, loadedImages.length - 1);
+  if (preserveSelection && loadedImages.length > 0) {
+    if (prevCaptureId !== null && prevCaptureId !== undefined) {
+      const matchedIdx = filtered.findIndex(
+        (f) => (f.capture_id ?? f.id) === prevCaptureId
+      );
+      if (matchedIdx !== -1 && matchedIdx < loadedImages.length) {
+        targetFrameIndex = matchedIdx;
+      } else if (prevIndex !== null && prevIndex >= 0) {
+        targetFrameIndex = Math.min(prevIndex, loadedImages.length - 1);
+      }
+    } else if (prevIndex !== null && prevIndex >= 0) {
+      targetFrameIndex = Math.min(prevIndex, loadedImages.length - 1);
+    }
+  }
+  currentFrameIndex = targetFrameIndex;
   setControlsDisabled(false);
   preloadFrameWindow(0, PRELOAD_WINDOW_AHEAD);
   await renderCurrentFrame();
@@ -548,7 +567,10 @@ async function renderCurrentFrame() {
       const dt = new Date(img.dataset.capturedAt);
       timeStr = `${dt.toLocaleString('ru-RU')} (местное время)`;
     }
-    const areaStr = img.dataset.areaDisplay || '—';
+    const areaStr =
+      (currentCameraFrames[frameIdx] && currentCameraFrames[frameIdx].area_display) ||
+      img.dataset.areaDisplay ||
+      '—';
     metaBox.textContent = `Кадр ${frameIdx + 1} из ${total} | ${timeStr} | Площадь: ${areaStr}`;
   }
 
@@ -1477,7 +1499,7 @@ export function initGallery() {
         isRelabelOpen = false;
         syncLayerButtonsUi();
         updateRelabelUi();
-        loadCameraFrames();
+        loadCameraFrames({ preserveSelection: true });
       }
     });
     layerAnn.addEventListener('click', () => {
@@ -1486,7 +1508,7 @@ export function initGallery() {
         currentLayer = 'ann';
         syncLayerButtonsUi();
         updateRelabelUi();
-        loadCameraFrames();
+        loadCameraFrames({ preserveSelection: true });
       }
     });
   }

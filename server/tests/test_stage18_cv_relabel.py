@@ -611,3 +611,316 @@ def test_system_weights_reset_heartbeat_and_status(
     st_after = client.get("/api/system/status", cookies=dev_cookies)
     assert st_after.status_code == 200
     assert st_after.json()["cv_weights_status"]["is_customized"] is False
+
+
+def test_calculate_capture_area_display_and_multi_plant_consistency(
+    client: TestClient,
+    stage18_env,
+):
+    """Единый расчёт суммарной площади кадра (calculate_capture_area_display) во всех эндпоинтах."""
+    from server.core.area import calculate_capture_area_display
+
+    assert calculate_capture_area_display(None, 1000.0, 50.0) is None
+    assert calculate_capture_area_display([], 1000.0, 50.0) is None
+
+    # Без ArUco: суммирует и округляет через round()
+    assert (
+        calculate_capture_area_display(
+            [{"area_px": 100.6}, {"area_px": 200.0}],
+            None,
+            None,
+        )
+        == "301 px"
+    )
+
+    # С ArUco: суммирует area_cm2 если заданы у всех
+    assert (
+        calculate_capture_area_display(
+            [
+                {"area_px": 500.0, "area_cm2": 12.5},
+                {"area_px": 500.0, "area_cm2": 15.26},
+            ],
+            1000.0,
+            50.0,
+        )
+        == "27.8 см²"
+    )
+
+    # С ArUco без area_cm2 у части замеров: пересчитывает по total_area_px
+    assert (
+        calculate_capture_area_display(
+            [
+                {"area_px": 600.0, "area_cm2": None},
+                {"area_px": 400.0, "area_cm2": 10.0},
+            ],
+            1000.0,
+            50.0,
+        )
+        == "25.0 см²"
+    )
+
+    # Проверка согласованности в БД: 2 растения -> 1000 + 600 = 1600 px -> 40.0 см²
+    session_factory, _, media_dir, _ = stage18_env
+    inst_id, cap_id, _, _ = _seed_capture(session_factory, media_dir, suffix="multi")
+    with session_factory() as db:
+        db.add(
+            PlantMeasurement(
+                capture_id=cap_id,
+                plant_index=1,
+                area_px=600.0,
+                width_px=30.0,
+                height_px=20.0,
+                width_mm=15.0,
+                height_mm=10.0,
+                area_cm2=15.0,
+            )
+        )
+        db.commit()
+
+    # 1. Галерея / таймлапс
+    tl_resp = client.get(f"/api/timelapse/{inst_id}/frames")
+    assert tl_resp.status_code == 200
+    assert tl_resp.json()["frames"][0]["area_display"] == "40.0 см²"
+
+    # 2. Карточка установки (last_area_display)
+    inst_resp = client.get("/api/installations")
+    assert inst_resp.status_code == 200
+    inst_item = next(x for x in inst_resp.json() if x["id"] == inst_id)
+    assert inst_item["last_area_display"] == "40.0 см²"
+
+    # 3. Тестовый снимок через /api/edge/captures с 2 растениями (без ArUco -> round(100.6 + 200.0) = 301 px)
+    img_bytes = _make_jpeg_bytes((40, 120, 40), size=(80, 60))
+    meta_payload = {
+        "installation_id": inst_id,
+        "camera_hardware_id": "cam-hw-multi",
+        "captured_at": "2026-11-01T12:00:00Z",
+        "is_test": True,
+        "aruco_area_px": None,
+        "measurements": [
+            {"plant_index": 0, "area_px": 100.6},
+            {"plant_index": 1, "area_px": 200.0},
+        ],
+    }
+    snap_resp = client.post(
+        "/api/edge/captures",
+        headers={"X-Edge-Key": EDGE_KEY},
+        data={"metadata": json.dumps(meta_payload)},
+        files={
+            "raw_image": ("raw.jpg", img_bytes, "image/jpeg"),
+            "annotated_image": ("ann.jpg", img_bytes, "image/jpeg"),
+        },
+    )
+    assert snap_resp.status_code == 201
+    bio_cookies = _make_web_cookies(
+        session_factory, role="biologist", external_id="bio-multi", login="biomulti"
+    )
+    latest_resp = client.get(
+        f"/api/control/test-snapshots/latest/{inst_id}",
+        cookies=bio_cookies,
+    )
+    assert latest_resp.status_code == 200
+    assert latest_resp.json()["area_display"] == "301 px"
+
+
+def test_relabel_cli_args_weights_state_and_inprocess_relabel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Проверяет точные флаги relabel_cli (без --persist), разбор weights_state и вызов Pipeline.relabel_capture."""
+    raw_file = tmp_path / "raw.jpg"
+    raw_file.write_bytes(_make_jpeg_bytes((30, 140, 40), size=(120, 90)))
+    cli_jpeg = _make_jpeg_bytes((20, 200, 50), size=(120, 90))
+
+    recorded_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        recorded_cmds.append(list(cmd))
+        out_idx = cmd.index("--out-path") + 1
+        Path(cmd[out_idx]).write_bytes(cli_jpeg)
+        stdout_obj = {
+            "ok": True,
+            "aruco_area_px": 800.0,
+            "measurements": [{"plant_index": 0, "area_px": 1500.0}],
+            "weights_state": {
+                "weights": {**DEFAULT_CV_WEIGHTS, "watershed_factor": 0.65},
+                "correction_count": 1,
+                "feedback_history": [],
+            },
+        }
+        return type(
+            "Proc",
+            (),
+            {"returncode": 0, "stdout": json.dumps(stdout_obj), "stderr": ""},
+        )()
+
+    monkeypatch.setattr(relabel_service.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda self: (
+            True
+            if self
+            in (relabel_service.EDGE_VENV_PYTHON, relabel_service.RELABEL_CLI_PATH)
+            else Path.exists(self)
+        ),
+    )
+
+    ann, meas, aruco, w_state = relabel_service._try_cli_vision_relabel(
+        raw_path=raw_file,
+        weights_state=reset_cv_weights_state(),
+        plant_count=2,
+        area_direction="larger",
+        area_value=1500.0,
+        aruco_size_mm=50.0,
+        inst_name="Бокс 1",
+        culture_name="Салат",
+        camera_name="Cam 1",
+        captured_at="2026-11-01T10:00:00Z",
+        segmentation_mode="hsv",
+    )
+    assert ann == cli_jpeg
+    assert meas is not None and len(meas) == 1 and meas[0]["area_px"] == 1500.0
+    assert aruco == 800.0
+    assert w_state is not None and w_state["weights"]["watershed_factor"] == 0.65
+
+    assert len(recorded_cmds) == 1
+    cmd = recorded_cmds[0]
+    assert "--raw-path" in cmd
+    assert "--out-path" in cmd
+    assert "--weights-json" in cmd
+    assert "--plant-count" in cmd
+    assert "--area-direction" in cmd
+    assert "--area-value" in cmd
+    assert "--feedback-applied" in cmd
+    assert "--persist" not in cmd
+
+    # Проверяем _try_inprocess_vision_relabel с поддельным VisionPipeline.relabel_capture
+    import sys
+    from types import ModuleType
+
+    captured_calls: list[dict] = []
+
+    class FakeVisionPipeline:
+        def __init__(self, **kwargs):
+            pass
+
+        def set_weights_state(self, state, persist=True):
+            pass
+
+        def relabel_capture(self, raw_bytes, **kwargs):
+            captured_calls.append(kwargs)
+            return (
+                cli_jpeg,
+                900.0,
+                [{"plant_index": 0, "area_px": 1100.0}],
+                {"weights": {**DEFAULT_CV_WEIGHTS, "watershed_factor": 0.55}},
+            )
+
+    fake_pkg = ModuleType("edge_agent.vision.pipeline")
+    fake_pkg.VisionPipeline = FakeVisionPipeline
+    monkeypatch.setattr(
+        relabel_service.importlib.util, "find_spec", lambda name: object()
+    )
+    monkeypatch.setitem(sys.modules, "edge_agent.vision.pipeline", fake_pkg)
+
+    in_ann, in_meas, in_aruco, in_state = relabel_service._try_inprocess_vision_relabel(
+        raw_bytes=raw_file.read_bytes(),
+        weights_state=reset_cv_weights_state(),
+        plant_count=1,
+        area_direction="smaller",
+        area_value=1100.0,
+        aruco_size_mm=50.0,
+        inst_name="Бокс",
+        culture_name="Мята",
+        camera_name="Cam",
+        captured_at="2026-11-01T10:00:00Z",
+        segmentation_mode="auto",
+    )
+    assert in_ann == cli_jpeg
+    assert in_meas[0]["area_px"] == 1100.0
+    assert in_aruco == 900.0
+    assert in_state["weights"]["watershed_factor"] == 0.55
+    assert captured_calls[0]["persist"] is False
+    assert captured_calls[0]["feedback_already_applied"] is True
+    assert captured_calls[0]["plant_count"] == 1
+    assert captured_calls[0]["area_value"] == 1100.0
+
+
+def test_relabel_syncs_hud_and_weights_state_when_adjusted(
+    client: TestClient,
+    stage18_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """При ручной корректировке area_value/plant_count HUD на фото и weights_state синхронизируются с БД."""
+    session_factory, _, media_dir, _ = stage18_env
+    _, cap_id, raw_path, ann_path = _seed_capture(
+        session_factory, media_dir, suffix="hud"
+    )
+    bio_cookies = _make_web_cookies(
+        session_factory, role="biologist", external_id="bio-hud", login="biohud"
+    )
+    cli_jpeg = _make_jpeg_bytes((20, 210, 40), size=(160, 120))
+    updated_weights = {
+        "weights": {**DEFAULT_CV_WEIGHTS, "watershed_factor": 0.72},
+        "correction_count": 1,
+        "feedback_history": [],
+    }
+
+    monkeypatch.setattr(
+        relabel_service,
+        "_run_vision_relabel",
+        lambda **kwargs: (
+            cli_jpeg,
+            [{"plant_index": 0, "area_px": 900.0, "width_px": 30.0, "height_px": 30.0}],
+            1000.0,
+            updated_weights,
+        ),
+    )
+
+    resp = client.post(
+        f"/api/captures/{cap_id}/relabel",
+        cookies=bio_cookies,
+        json={"plant_count": 2, "area_value": 2000.0},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["plants_count"] == 2
+    assert data["total_area_px"] == pytest.approx(2000.0)
+    assert data["area_display"] == "50.0 см²"
+    assert data["cv_weights_status"]["weights"]["watershed_factor"] == pytest.approx(
+        0.72
+    )
+
+    # Так как final_measurements (2 куста, 2000 px) отличаются от cv_measurements (1 куст, 900 px),
+    # HUD на аннотированном кадре был пересинхронизирован поверх контуров cli_jpeg
+    written = ann_path.read_bytes()
+    assert written != cli_jpeg
+    with Image.open(io.BytesIO(written)) as im:
+        assert im.format == "JPEG"
+        assert im.size == (160, 120)
+
+    # Проверяем, что SYNC_CV_WEIGHTS получил обновлённый weights_state от VisionPipeline/relabel_cli
+    with session_factory() as db:
+        cmd = (
+            db.query(EdgeCommand)
+            .filter(EdgeCommand.command_type == "SYNC_CV_WEIGHTS")
+            .order_by(EdgeCommand.id.desc())
+            .first()
+        )
+        assert cmd is not None
+        assert json.loads(cmd.payload)["weights"]["watershed_factor"] == pytest.approx(
+            0.72
+        )
+
+    # Fallback PIL рендер также работает и отдаёт валидный JPEG с тем же размером
+    fb_bytes = relabel_service._render_pil_fallback_annotation(
+        raw_path,
+        [{"plant_index": 0, "area_px": 2000.0, "area_cm2": 50.0}],
+        aruco_area_px=1000.0,
+        aruco_size_mm=50.0,
+        inst_name="Стеллаж",
+        culture_name="Базилик",
+    )
+    with Image.open(io.BytesIO(fb_bytes)) as fb_im:
+        assert fb_im.format == "JPEG"
+        assert fb_im.size == (160, 120)

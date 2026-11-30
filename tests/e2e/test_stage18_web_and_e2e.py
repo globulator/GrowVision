@@ -119,7 +119,7 @@ def test_stage18_web_ui_markup_styles_and_exports():
             assert res.returncode == 0, f"Синтаксическая ошибка в {rel}: {res.stderr}"
 
 
-def test_stage18_relabel_and_weights_e2e(e2e_uvicorn_server, monkeypatch):
+def test_stage18_relabel_and_weights_e2e(e2e_uvicorn_server):
     """E2E: загрузка кадра от Edge, переразметка биологом, права ролей, статус и сброс весов."""
     server_data = e2e_uvicorn_server
     base_url = server_data["base_url"]
@@ -128,11 +128,6 @@ def test_stage18_relabel_and_weights_e2e(e2e_uvicorn_server, monkeypatch):
     edge_key = server_data["edge_key"]
     media_dir: Path = server_data["media_dir"]
     session_factory = server_data["session_factory"]
-
-    monkeypatch.setattr(
-        "server.core.auth_service.AuthService.fetch_vk_profile",
-        staticmethod(lambda _vk: ("Этап18", "Тест")),
-    )
 
     def _register_and_login(client: httpx.Client, vk_id: str, code: str) -> None:
         r_cont = client.post(

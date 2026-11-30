@@ -13,6 +13,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from edge_agent.vision.calibration import (
+    build_default_cv_weights_state,
+    normalize_cv_weights_state,
+)
 from edge_agent.vision.pipeline import VisionPipeline
 
 
@@ -91,17 +95,31 @@ def run_relabel_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
     model_path_raw = payload.get("model_path")
     model_path = Path(str(model_path_raw)) if model_path_raw else None
 
-    persist = bool(payload.get("persist", weights_path is not None))
+    persist = (
+        bool(payload.get("persist", True))
+        if weights_path is not None
+        else bool(payload.get("persist", False))
+    )
     weights_state = (
         payload.get("weights_state")
         or payload.get("cv_weights")
         or payload.get("weights")
     )
 
+    isolated_weights_state: dict[str, Any] | None = None
+    if weights_path is None and not persist:
+        # Не читаем локальный cv_weights.json в репозитории при одноразовом перерасчёте без --weights-path/--persist
+        isolated_weights_state = (
+            normalize_cv_weights_state(weights_state)
+            if isinstance(weights_state, dict)
+            else build_default_cv_weights_state()
+        )
+
     pipeline = VisionPipeline(
         model_path=model_path,
         mock_mode=False,
         weights_path=weights_path,
+        cv_weights=isolated_weights_state,
     )
 
     annotated_bytes, aruco_area, measurements, updated_state = pipeline.relabel_capture(
@@ -109,7 +127,11 @@ def run_relabel_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
         plant_count=payload.get("plant_count"),
         area_direction=payload.get("area_direction"),
         area_value=payload.get("area_value"),
-        weights_state=weights_state if isinstance(weights_state, dict) else None,
+        weights_state=(
+            isolated_weights_state
+            if isolated_weights_state is not None
+            else (weights_state if isinstance(weights_state, dict) else None)
+        ),
         feedback_already_applied=bool(payload.get("feedback_already_applied", False)),
         inst_name=payload.get("inst_name"),
         culture_name=payload.get("culture_name"),

@@ -43,12 +43,19 @@ function clampBrightness(rawValue, fallback = 100) {
   return Math.max(0, Math.min(100, Math.round(num)));
 }
 
+const PIN_ALLOWED_CHARS_RE = /^[\d\s,;|/]+$/;
+const PIN_TRAILING_OR_EMPTY_SEP_RE = /(^\s*[,;|/]|[,;|/]\s*$|[,;|/]\s*[,;|/])/;
+
 function isRawThreePinInput(rawValue) {
-  const parts = String(rawValue || '')
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p !== '');
-  return parts.length === 3 && parts.every((p) => /^-?\d+$/.test(p));
+  const raw = String(rawValue || '').trim();
+  if (!raw || /-\s*\d/.test(raw) || !PIN_ALLOWED_CHARS_RE.test(raw)) {
+    return false;
+  }
+  if (PIN_TRAILING_OR_EMPTY_SEP_RE.test(raw)) {
+    return false;
+  }
+  const parts = raw.match(/\d+/g) || [];
+  return parts.length === 3;
 }
 
 function syncPinModeGroup(channel, mode, disabled) {
@@ -77,25 +84,29 @@ function syncAllPinModeGroups() {
 export function parseGpioPinsInput(rawValue, label = 'GPIO пин') {
   const raw = String(rawValue ?? '').trim();
   if (!raw) {
-    return { error: `${label}: укажите 1 пин (0..53) или 3 уникальных пина через запятую` };
+    return { error: `${label}: укажите 1 пин (0..53) или 3 уникальных пина (через пробел, запятую или ';')` };
   }
-  const parts = raw.split(',').map((p) => p.trim());
-  if (parts.some((p) => p === '')) {
-    return { error: `${label}: некорректный формат пинов` };
+  if (/-\s*\d/.test(raw) || !PIN_ALLOWED_CHARS_RE.test(raw)) {
+    return {
+      error: `${label}: '${raw}' — некорректное значение. Ожидается целое число от 0 до 53 или последовательность из 3 чисел от 0 до 53`,
+    };
   }
+  if (PIN_TRAILING_OR_EMPTY_SEP_RE.test(raw)) {
+    return { error: `${label}: некорректный формат пинов (уберите лишние разделители)` };
+  }
+  const parts = raw.match(/\d+/g) || [];
   if (parts.length !== 1 && parts.length !== 3) {
     return {
-      error: `${label}: укажите 1 пин (белый свет) или ровно 3 уникальных пина через запятую (RGB)`,
+      error: `${label}: укажите 1 пин (белый свет) или ровно 3 уникальных пина (RGB)`,
     };
   }
   const pins = [];
   for (const part of parts) {
-    if (!/^-?\d+$/.test(part)) {
-      return { error: `${label}: '${part}' — некорректное значение. Ожидается целое число от 0 до 53 или последовательность из 3 чисел от 0 до 53` };
-    }
     const num = Number(part);
     if (!Number.isInteger(num) || num < 0 || num > 53) {
-      return { error: `${label}: пин ${num} вне диапазона. Ожидается целое число от 0 до 53 или последовательность из 3 чисел от 0 до 53` };
+      return {
+        error: `${label}: пин ${num} вне диапазона. Ожидается целое число от 0 до 53 или последовательность из 3 чисел от 0 до 53`,
+      };
     }
     pins.push(num);
   }
@@ -335,6 +346,8 @@ function updateChannelBadge(isFlash, unit) {
 
   const rgb = isChannelRgb(unit, isFlash);
   const color = getChannelColor(unit, isFlash);
+  const rawMode = isFlash ? unit?.flash_pin_mode : unit?.light_pin_mode;
+  const pinMode = normalizePinMode(rawMode, rgb ? 'pwm' : 'relay');
 
   if (card) {
     card.classList.toggle('is-rgb', rgb);
@@ -353,6 +366,10 @@ function updateChannelBadge(isFlash, unit) {
   }
   if (hintEl) {
     hintEl.classList.toggle('hidden', !rgb);
+    hintEl.textContent =
+      pinMode === 'relay'
+        ? 'Нажмите на плашку для вкл/выкл каналов R/G/B'
+        : 'Нажмите на плашку для выбора цвета';
   }
 }
 
@@ -457,6 +474,61 @@ function closeColorPanel() {
   }
 }
 
+function syncColorPanelMode(channel) {
+  if (!editingUnit) return 'pwm';
+  const isFlash = channel === 'flash';
+  const rawMode = isFlash ? editingUnit.flash_pin_mode : editingUnit.light_pin_mode;
+  const fallbackMode = isChannelRgb(editingUnit, isFlash) ? 'pwm' : 'relay';
+  const currentChannelMode = isFlash ? flashPinMode : lightPinMode;
+  const pinMode = normalizePinMode(rawMode || currentChannelMode, fallbackMode);
+
+  const titleEl = document.getElementById('unit-color-panel-title');
+  const pwmBody = document.getElementById('unit-color-panel-body');
+  const relayBody = document.getElementById('unit-color-relay-body');
+  const currentColor = getChannelColor(editingUnit, isFlash);
+  const rgb = hexToRgb(currentColor) || { r: 255, g: 255, b: 255 };
+
+  if (pinMode === 'relay') {
+    if (titleEl) {
+      titleEl.textContent = isFlash
+        ? 'Вспышка — каналы RGB (Реле)'
+        : 'Основной свет — каналы RGB (Реле)';
+    }
+    if (pwmBody) pwmBody.classList.add('hidden');
+    if (relayBody) relayBody.classList.remove('hidden');
+
+    const rChk = document.getElementById('unit-color-relay-r');
+    const gChk = document.getElementById('unit-color-relay-g');
+    const bChk = document.getElementById('unit-color-relay-b');
+    const rOn = rgb.r >= 128;
+    const gOn = rgb.g >= 128;
+    const bOn = rgb.b >= 128;
+    if (rChk) rChk.checked = rOn;
+    if (gChk) gChk.checked = gOn;
+    if (bChk) bChk.checked = bOn;
+
+    const quantizedHex = rgbToHex(rOn ? 255 : 0, gOn ? 255 : 0, bOn ? 255 : 0);
+    const relayPreview = document.getElementById('unit-color-relay-preview');
+    const relayHexEl = document.getElementById('unit-color-relay-hex');
+    if (relayPreview) relayPreview.style.backgroundColor = quantizedHex;
+    if (relayHexEl) relayHexEl.textContent = quantizedHex;
+    return 'relay';
+  }
+
+  if (titleEl) {
+    titleEl.textContent = isFlash
+      ? 'Вспышка — настройка RGB-цвета'
+      : 'Основной свет — настройка RGB-цвета';
+  }
+  if (relayBody) relayBody.classList.add('hidden');
+  if (pwmBody) pwmBody.classList.remove('hidden');
+
+  const picker = getColorPicker();
+  picker.setRgb(rgb.r, rgb.g, rgb.b);
+  applySelectedColorToUnit(picker.getState().hex);
+  return 'pwm';
+}
+
 function openColorPanel(channel) {
   if (!editingUnit || currentRole !== 'developer' || editingUnit.is_archived) return;
   const isFlash = channel === 'flash';
@@ -469,22 +541,15 @@ function openColorPanel(channel) {
 
   activeColorChannel = channel;
   const panel = document.getElementById('unit-editor-color-panel');
-  const titleEl = document.getElementById('unit-color-panel-title');
-  if (titleEl) {
-    titleEl.textContent = isFlash
-      ? 'Вспышка — настройка RGB-цвета'
-      : 'Основной свет — настройка RGB-цвета';
-  }
-  const rgb = hexToRgb(getChannelColor(editingUnit, isFlash)) || { r: 255, g: 255, b: 255 };
-  const picker = getColorPicker();
-  picker.setRgb(rgb.r, rgb.g, rgb.b);
-  applySelectedColorToUnit(picker.getState().hex);
+  const mode = syncColorPanelMode(channel);
 
   if (panel) {
     panel.classList.remove('hidden');
     requestAnimationFrame(() => {
       panel.classList.add('is-open');
-      picker.drawCanvases();
+      if (mode === 'pwm') {
+        getColorPicker().drawCanvases();
+      }
     });
   }
   updateChannelBadge(false, editingUnit);
@@ -1333,6 +1398,27 @@ function initColorPickerEvents() {
     closeBtn.addEventListener('click', closeColorPanel);
   }
   getColorPicker().init();
+
+  const relayInputs = ['r', 'g', 'b'].map((ch) =>
+    document.getElementById(`unit-color-relay-${ch}`)
+  );
+  const handleRelayRgbToggle = () => {
+    if (!editingUnit || !activeColorChannel) return;
+    const [rEl, gEl, bEl] = relayInputs;
+    const r = rEl && rEl.checked ? 255 : 0;
+    const g = gEl && gEl.checked ? 255 : 0;
+    const b = bEl && bEl.checked ? 255 : 0;
+    const hex = rgbToHex(r, g, b);
+    const relayPreview = document.getElementById('unit-color-relay-preview');
+    const relayHexEl = document.getElementById('unit-color-relay-hex');
+    if (relayPreview) relayPreview.style.backgroundColor = hex;
+    if (relayHexEl) relayHexEl.textContent = hex;
+    applySelectedColorToUnit(hex);
+    scheduleColorApiSend(activeColorChannel, hex, { immediate: true });
+  };
+  relayInputs.forEach((el) => {
+    if (el) el.addEventListener('change', handleRelayRgbToggle);
+  });
 }
 
 export function initUnitEditor() {
@@ -1412,11 +1498,22 @@ export function initUnitEditor() {
           if (channel === 'flash') {
             flashPinMode = nextMode;
             flashPinModeManual = true;
+            if (editingUnit) editingUnit.flash_pin_mode = nextMode;
           } else {
             lightPinMode = nextMode;
             lightPinModeManual = true;
+            if (editingUnit) editingUnit.light_pin_mode = nextMode;
           }
           syncAllPinModeGroups();
+          if (editingUnit) {
+            syncUnitLightControls(editingUnit);
+            if (activeColorChannel === channel) {
+              const mode = syncColorPanelMode(channel);
+              if (mode === 'pwm') {
+                requestAnimationFrame(() => getColorPicker().drawCanvases());
+              }
+            }
+          }
         });
       });
     }
@@ -1424,16 +1521,28 @@ export function initUnitEditor() {
     const pinInput = document.getElementById(pinInputId);
     if (pinInput) {
       pinInput.addEventListener('input', () => {
-        if (editingUnit) return;
-        const isManual = channel === 'flash' ? flashPinModeManual : lightPinModeManual;
-        if (isManual) return;
-        const autoMode = isRawThreePinInput(pinInput.value) ? 'pwm' : 'relay';
-        if (channel === 'flash') {
-          flashPinMode = autoMode;
-        } else {
-          lightPinMode = autoMode;
+        const isThree = isRawThreePinInput(pinInput.value);
+        if (!editingUnit) {
+          const isManual = channel === 'flash' ? flashPinModeManual : lightPinModeManual;
+          if (isManual) return;
+          const autoMode = isThree ? 'pwm' : 'relay';
+          if (channel === 'flash') {
+            flashPinMode = autoMode;
+          } else {
+            lightPinMode = autoMode;
+          }
+          syncAllPinModeGroups();
+          return;
         }
-        syncAllPinModeGroups();
+        if (channel === 'flash') {
+          editingUnit.flash_is_rgb = isThree;
+        } else {
+          editingUnit.light_is_rgb = isThree;
+        }
+        syncUnitLightControls(editingUnit);
+        if (activeColorChannel === channel && isThree) {
+          syncColorPanelMode(channel);
+        }
       });
     }
 

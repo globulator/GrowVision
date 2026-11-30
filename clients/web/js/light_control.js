@@ -116,6 +116,22 @@ function clampBrightness(rawVal, fallback = 100) {
   return Math.max(0, Math.min(100, Math.round(num)));
 }
 
+function parseHexRgbChannels(rawHex) {
+  const clean = String(rawHex || '#FFFFFF').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return { r: true, g: true, b: true, hex: '#FFFFFF' };
+  }
+  const r = parseInt(clean.slice(0, 2), 16) >= 128;
+  const g = parseInt(clean.slice(2, 4), 16) >= 128;
+  const b = parseInt(clean.slice(4, 6), 16) >= 128;
+  return {
+    r,
+    g,
+    b,
+    hex: `#${r ? 'FF' : '00'}${g ? 'FF' : '00'}${b ? 'FF' : '00'}`,
+  };
+}
+
 async function handleChannelRelayTest(instId, channel, instName, btnEl) {
   if (!btnEl || btnEl.disabled) return;
   showLightError('');
@@ -282,12 +298,13 @@ function buildChannelControlRow(item, channel) {
   const titleRow = document.createElement('div');
   titleRow.className = 'light-inst-channel-title-row';
 
-  if (isRgb && colorHex) {
-    const swatch = document.createElement('span');
-    swatch.className = 'unit-light-swatch';
-    swatch.style.backgroundColor = String(colorHex);
-    swatch.title = `Цвет RGB: ${colorHex}`;
-    titleRow.appendChild(swatch);
+  let titleSwatch = null;
+  if (isRgb) {
+    titleSwatch = document.createElement('span');
+    titleSwatch.className = 'unit-light-swatch';
+    titleSwatch.style.backgroundColor = String(colorHex || '#FFFFFF');
+    titleSwatch.title = `Цвет RGB: ${colorHex || '#FFFFFF'}`;
+    titleRow.appendChild(titleSwatch);
   }
 
   const titleEl = document.createElement('span');
@@ -400,6 +417,108 @@ function buildChannelControlRow(item, channel) {
     brRow.appendChild(brSlider);
     brRow.appendChild(brVal);
     row.appendChild(brRow);
+  } else if (isRgb) {
+    const rgbState = parseHexRgbChannels(colorHex);
+    const rgbRow = document.createElement('div');
+    rgbRow.className = 'light-inst-rgb-relay-row';
+
+    const rgbLabel = document.createElement('span');
+    rgbLabel.className = 'light-inst-brightness-label';
+    rgbLabel.textContent = 'Каналы RGB';
+    rgbRow.appendChild(rgbLabel);
+
+    const btnGroup = document.createElement('div');
+    btnGroup.className = 'rgb-relay-mini-group';
+
+    const previewSwatch = document.createElement('span');
+    previewSwatch.className = 'light-rgb-relay-swatch';
+    previewSwatch.style.backgroundColor = rgbState.hex;
+    previewSwatch.title = `Итоговый цвет: ${rgbState.hex}`;
+
+    const hexBadge = document.createElement('span');
+    hexBadge.className = 'light-rgb-relay-hex';
+    hexBadge.textContent = rgbState.hex;
+
+    const channelDefs = [
+      { key: 'r', label: 'R', title: 'Красный канал (R)' },
+      { key: 'g', label: 'G', title: 'Зелёный канал (G)' },
+      { key: 'b', label: 'B', title: 'Синий канал (B)' },
+    ];
+    const buttons = [];
+
+    const syncRgbRelayVisuals = () => {
+      const nextHex = `#${rgbState.r ? 'FF' : '00'}${rgbState.g ? 'FF' : '00'}${rgbState.b ? 'FF' : '00'}`;
+      rgbState.hex = nextHex;
+      previewSwatch.style.backgroundColor = nextHex;
+      previewSwatch.title = `Итоговый цвет: ${nextHex}`;
+      hexBadge.textContent = nextHex;
+      if (titleSwatch) {
+        titleSwatch.style.backgroundColor = nextHex;
+        titleSwatch.title = `Цвет RGB: ${nextHex}`;
+      }
+      buttons.forEach(({ btn, key }) => {
+        const active = Boolean(rgbState[key]);
+        btn.classList.toggle('is-on', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      return nextHex;
+    };
+
+    channelDefs.forEach(({ key, label, title }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `rgb-relay-mini-btn rgb-${key}`;
+      btn.textContent = label;
+      btn.title = title;
+      btn.disabled = isLocked;
+      btn.classList.toggle('is-on', Boolean(rgbState[key]));
+      btn.setAttribute('aria-pressed', rgbState[key] ? 'true' : 'false');
+
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        const prev = { ...rgbState };
+        rgbState[key] = !rgbState[key];
+        const nextHex = syncRgbRelayVisuals();
+        showLightError('');
+        buttons.forEach(({ btn: b }) => {
+          b.disabled = true;
+        });
+        try {
+          const res = isFlash
+            ? await api.controlLightFlash(instId, { color: nextHex })
+            : await api.controlLightMain(instId, { color: nextHex });
+          if (res && res.status === 'error') {
+            throw new Error(res.result_message || 'Не удалось обновить каналы RGB');
+          }
+          await refreshRelaysState();
+          if (typeof onLightChangedCallback === 'function') {
+            await onLightChangedCallback();
+          }
+        } catch (err) {
+          Object.assign(rgbState, prev);
+          syncRgbRelayVisuals();
+          showLightError(err.message || 'Не удалось обновить каналы RGB');
+        } finally {
+          if (btn.isConnected) {
+            buttons.forEach(({ btn: b }) => {
+              b.disabled = isLocked;
+            });
+          }
+        }
+      });
+
+      buttons.push({ btn, key });
+      btnGroup.appendChild(btn);
+    });
+
+    const resultWrap = document.createElement('div');
+    resultWrap.className = 'light-rgb-relay-result';
+    resultWrap.appendChild(previewSwatch);
+    resultWrap.appendChild(hexBadge);
+
+    rgbRow.appendChild(btnGroup);
+    rgbRow.appendChild(resultWrap);
+    row.appendChild(rgbRow);
   }
 
   return row;

@@ -172,17 +172,12 @@ def test_stage19_web_ui_pin_modes_invariants():
             assert res.returncode == 0, f"Синтаксическая ошибка в {rel}: {res.stderr}"
 
 
-def test_stage19_pin_modes_and_brightness_e2e(e2e_uvicorn_server, monkeypatch):
+def test_stage19_pin_modes_and_brightness_e2e(e2e_uvicorn_server):
     """Сквозной E2E тест Этапа 19 через e2e_uvicorn_server и фонового Edge-поллера."""
     server_data = e2e_uvicorn_server
     base_url = server_data["base_url"]
     dev_pass = server_data["dev_pass"]
     edge_key = server_data["edge_key"]
-
-    monkeypatch.setattr(
-        "server.core.auth_service.AuthService.fetch_vk_profile",
-        staticmethod(lambda _vk: ("Этап19", "Тест")),
-    )
 
     claimed_commands: list[dict] = []
     stop_edge = threading.Event()

@@ -12,7 +12,8 @@ DEFAULT_SINGLE_PIN_MODE: PinMode = "relay"
 DEFAULT_RGB_PIN_MODE: PinMode = "pwm"
 
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{6}$")
-_INT_STR_RE = re.compile(r"^-?\d+$")
+_PIN_ALLOWED_CHARS_RE = re.compile(r"^[\d\s,;|/]+$")
+_PIN_TRAILING_OR_EMPTY_SEP_RE = re.compile(r"(^\s*[,;|/]|[,;|/]\s*$|[,;|/]\s*[,;|/])")
 
 
 def parse_gpio_pins(
@@ -20,7 +21,7 @@ def parse_gpio_pins(
     *,
     field_label: str = "GPIO пин",
 ) -> list[int]:
-    """Парсит 1 пин (0..53) или ровно 3 уникальных пина через запятую (0..53).
+    """Парсит 1 пин (0..53) или ровно 3 уникальных пина (0..53) через пробел, запятую или ';'.
 
     Возвращает список из 1 или 3 целых чисел.
     """
@@ -36,23 +37,23 @@ def parse_gpio_pins(
         raw = value.strip()
         if not raw:
             raise ValueError(
-                f"{field_label}: укажите 1 пин (0..53) или 3 уникальных пина через запятую"
+                f"{field_label}: укажите 1 пин (0..53) или 3 уникальных пина"
             )
-        parts = [p.strip() for p in raw.split(",")]
-        if any(not p for p in parts):
+        if re.search(r"-\s*\d", raw) or not _PIN_ALLOWED_CHARS_RE.match(raw):
             raise ValueError(
-                f"{field_label}: некорректный формат списка пинов (используйте 1 число или 3 числа через запятую)"
+                f"{field_label}: '{raw}' — некорректное значение. Ожидается 1 или 3 целых числа от 0 до 53"
             )
+        if _PIN_TRAILING_OR_EMPTY_SEP_RE.search(raw):
+            raise ValueError(
+                f"{field_label}: некорректный формат списка пинов (уберите лишние разделители)"
+            )
+        parts = re.findall(r"\d+", raw)
         if len(parts) not in (1, 3):
             raise ValueError(
-                f"{field_label}: укажите 1 пин (для белой лампы) или ровно 3 уникальных пина через запятую (для RGB-ленты)"
+                f"{field_label}: укажите 1 пин (для белой лампы) или ровно 3 уникальных пина (для RGB-ленты)"
             )
         pins: list[int] = []
         for part in parts:
-            if not _INT_STR_RE.match(part):
-                raise ValueError(
-                    f"{field_label}: '{part}' — некорректное значение. Ожидается целое число от 0 до 53 или последовательность из 3 чисел от 0 до 53"
-                )
             num = int(part)
             if not (0 <= num <= 53):
                 raise ValueError(

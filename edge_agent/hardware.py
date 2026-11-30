@@ -732,13 +732,16 @@ class HardwareManager:
         norm_state = norm_duty > 0.0
         if role != "gpio":
             self._pin_roles[pin] = role
+            effective_role = role
         else:
-            self._pin_roles.setdefault(pin, "gpio")
+            effective_role = self._pin_roles.setdefault(pin, "gpio")
         if source not in self._TRANSIENT_GPIO_SOURCES:
             self._pin_modes[pin] = "pwm"
             self._channel_modes[(pin,)] = "pwm"
 
+        was_initialized = pin in self._pin_states
         old_state = self._pin_states.get(pin)
+        old_duty = self._gpio_backend.get_pwm_duty(pin, default=0.0)
         self._gpio_backend.set_pwm(pin, norm_duty)
 
         now_m = time.monotonic()
@@ -749,6 +752,29 @@ class HardwareManager:
             self._pin_active_since.pop(pin, None)
 
         self._pin_states[pin] = norm_state
+
+        new_pct = round(norm_duty * 100)
+        if source in ("relay_test_ramp", "relay_test_rainbow"):
+            logger.debug(
+                f"[PWM] BCM {pin} ({effective_role}): {new_pct}% (duty={norm_duty:.2f}, "
+                f"mode={self.mode}, source={source})"
+            )
+        elif (
+            not was_initialized
+            or source == "init"
+            or old_state != norm_state
+            or abs(old_duty - norm_duty) >= 1e-4
+        ):
+            old_label = f"{round(old_duty * 100)}%" if was_initialized else "UNINIT"
+            logger.info(
+                f"[PWM] BCM {pin} ({effective_role}): {old_label} -> {new_pct}% "
+                f"(duty={norm_duty:.2f}, mode={self.mode}, source={source})"
+            )
+        else:
+            logger.debug(
+                f"[PWM] BCM {pin} ({effective_role}): {new_pct}% "
+                f"(duty={norm_duty:.2f}, mode={self.mode}, source={source})"
+            )
 
     def set_rgb_pins(
         self,
@@ -1435,6 +1461,16 @@ class HardwareManager:
                 pwm_ramp_values = [i / n_ramp for i in range(n_ramp + 1)] + [
                     i / n_ramp for i in range(n_ramp - 1, -1, -1)
                 ]
+                info_ramp_indices: set[int] = set()
+                if single_pwm_pins and pwm_ramp_values:
+                    for pin in single_pwm_pins:
+                        logger.info(
+                            f"[RELAY_TEST] BCM {pin} ({roles_before[pin]}) PWM ramp 0% -> 100% -> 0% "
+                            f"(steps={len(pwm_ramp_values)}, duration={duration}s)"
+                        )
+                    for q in (0.0, 0.25, 0.5, 0.75, 1.0):
+                        info_ramp_indices.add(round(q * n_ramp))
+                        info_ramp_indices.add(n_ramp + round(q * n_ramp))
                 rainbow_colors = (
                     rainbow_hex_steps(rainbow_steps) if rgb_pwm_channels else []
                 )
@@ -1466,6 +1502,8 @@ class HardwareManager:
                         if r_idx != last_ramp_idx:
                             last_ramp_idx = r_idx
                             duty = pwm_ramp_values[r_idx]
+                            pct = round(duty * 100)
+                            is_key_step = r_idx in info_ramp_indices
                             for pin in single_pwm_pins:
                                 self.set_pwm(
                                     pin,
@@ -1473,6 +1511,11 @@ class HardwareManager:
                                     role=roles_before[pin],
                                     source="relay_test_ramp",
                                 )
+                                if is_key_step:
+                                    logger.info(
+                                        f"[RELAY_TEST] BCM {pin} ({roles_before[pin]}) "
+                                        f"PWM ramp step: {pct}% (duty={duty:.2f})"
+                                    )
 
                     if rgb_pwm_channels and rainbow_colors:
                         rb_idx = min(

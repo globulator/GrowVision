@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from server.api.deps import format_utc_z, get_db, verify_edge_key
-from server.core.area import calculate_area_display
+from server.core.area import calculate_capture_area_display
 from server.core.camera_calibration import get_segmentation_capabilities
 from server.core.cv_calibration_service import get_cv_weights_state
 from server.core.light_state import (
@@ -785,12 +785,10 @@ async def edge_upload_capture(
                 )
             else:
                 raw_display_bytes = raw_bytes
-        meas0 = next((m for m in meta.measurements if m.plant_index == 0), None)
-        area_display = calculate_area_display(
-            meas0.area_px if meas0 else None,
+        area_display = calculate_capture_area_display(
+            meta.measurements,
             meta.aruco_area_px,
             installation.aruco_size_mm,
-            area_cm2=meas0.area_cm2 if meas0 else None,
         )
         snapshot = app_state.save_test_snapshot(
             installation_id=meta.installation_id,

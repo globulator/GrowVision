@@ -398,3 +398,84 @@ def test_mock_capture_interval_dynamic_and_rpi_ignores(tmp_path: Path):
     assert trigger_calls == []
     # Защита от неиспользуемой переменной времени в тесте
     assert isinstance(time.monotonic(), float)
+
+
+def test_mock_mode_ignores_test_capture_interval_and_applies_heartbeat_mock_interval(
+    tmp_path: Path, caplog
+):
+    """В mock-режиме при test_capture_interval_sec=10 HeartbeatResponse(mock_capture_interval_sec=30) меняет интервал на 30 и пишет [MOCK_INTERVAL=30s]."""
+    cfg = EdgeConfig(
+        edge_api_key="k",
+        hardware_mode="mock",
+        mock_cameras=True,
+        test_capture_interval_sec=10,
+        offline_queue_dir=tmp_path / "queue",
+        cv_weights_path=tmp_path / "cv_weights.json",
+    )
+    inst = HeartbeatActiveInstallation(
+        id=1,
+        light_gpio_pin=4,
+        flash_gpio_pin=5,
+        camera_hardware_ids=["mock-cam-1"],
+    )
+    mock_client = MagicMock()
+    mock_client.upload_capture.return_value = (201, {"capture_id": 1})
+    mock_client.send_heartbeat.return_value = HeartbeatResponse(
+        capture_interval_hours=1,
+        debug_mode=False,
+        active_installations=[inst],
+        mock_capture_interval_sec=30,
+    )
+
+    orch = EdgeOrchestrator(config=cfg, client=mock_client)
+    orch.hardware.capture_frame_with_sequence = lambda **_kw: b"\xff\xd8\xff\xd9"  # type: ignore[method-assign]
+    orch.vision.process_capture = lambda b, **_kw: (b, None, [])  # type: ignore[method-assign]
+
+    with caplog.at_level("INFO"):
+        orch.perform_heartbeat()
+    assert orch.mock_capture_interval_sec == 30
+
+    # Проверяем старт: нет пугающего WARNING про тестовый интервал, есть лог про mock_capture_interval_sec
+    caplog.clear()
+    with (
+        caplog.at_level("INFO"),
+        patch.object(orch, "_heartbeat_loop", lambda: None),
+        patch.object(orch, "_command_poll_loop", lambda: None),
+        patch.object(orch, "_scheduler_loop", lambda: None),
+    ):
+        orch.start()
+        orch.stop()
+
+    assert not any("ТЕСТОВЫЙ ИНТЕРВАЛ СЪЁМКИ" in r.message for r in caplog.records)
+    assert any("mock_capture_interval_sec" in r.message for r in caplog.records)
+
+    # Проверяем реальный период срабатывания _scheduler_loop: 10с и 20с не срабатывают, 30с срабатывает
+    fake_clock = [1000.0]
+    captured_at: list[float] = []
+
+    orig_trigger = orch.trigger_scheduled_capture
+
+    def spy_trigger():
+        captured_at.append(fake_clock[0])
+        return orig_trigger()
+
+    orch.trigger_scheduled_capture = spy_trigger  # type: ignore[method-assign]
+
+    def fake_sleep(_sec):
+        fake_clock[0] += 5.0
+        if fake_clock[0] > 1032.0:
+            orch.running.clear()
+
+    with (
+        patch(
+            "edge_agent.orchestrator.time.monotonic", side_effect=lambda: fake_clock[0]
+        ),
+        patch("edge_agent.orchestrator.time.sleep", side_effect=fake_sleep),
+    ):
+        orch.running.set()
+        orch._scheduler_loop()
+
+    assert captured_at == [1030.0]
+    assert orch.last_scheduled_debug_log_line is not None
+    assert "[MOCK_INTERVAL=30s]" in orch.last_scheduled_debug_log_line
+    assert "[TEST_INTERVAL=" not in orch.last_scheduled_debug_log_line

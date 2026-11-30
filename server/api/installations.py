@@ -24,7 +24,7 @@ from server.api.deps import (
     get_db,
     require_role,
 )
-from server.core.area import calculate_area_display
+from server.core.area import calculate_capture_area_display
 from server.core.light_state import (
     build_single_installation_light_payload,
     compute_active_pin_states,
@@ -209,15 +209,10 @@ def _extract_capture_display_info(
         else None
     )
 
-    meas = next(
-        (m for m in last_cap.plant_measurements if m.plant_index == 0),
-        None,
-    )
-    if not meas:
-        return None, last_raw_url
-
-    area_display = calculate_area_display(
-        meas.area_px, last_cap.aruco_area_px, aruco_size_mm, area_cm2=meas.area_cm2
+    area_display = calculate_capture_area_display(
+        last_cap.plant_measurements,
+        last_cap.aruco_area_px,
+        aruco_size_mm,
     )
     return area_display, last_raw_url
 

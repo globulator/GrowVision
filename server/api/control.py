@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from server.api import edge as edge_api
 from server.api.deps import format_utc_z, get_current_user, get_db, require_role
-from server.core.area import calculate_area_display
+from server.core.area import calculate_capture_area_display
 from server.core.commands import wait_command_result
 from server.core.light_state import (
     LightMode,
@@ -322,15 +322,10 @@ async def control_snap(
             .all()
         )
         for cap in captures:
-            meas = next(
-                (m for m in cap.plant_measurements if m.plant_index == 0),
-                None,
-            )
-            area_display = calculate_area_display(
-                meas.area_px if meas else None,
+            area_display = calculate_capture_area_display(
+                cap.plant_measurements,
                 cap.aruco_area_px,
                 cap.installation.aruco_size_mm if cap.installation else None,
-                area_cm2=meas.area_cm2 if meas else None,
             )
             captures_data.append(
                 {

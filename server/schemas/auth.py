@@ -65,16 +65,18 @@ class WebContinueRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    vk: str
+    vk: str | None = None
     access_code: str | None = None
     password: str | None = None
 
     @field_validator("vk")
     @classmethod
-    def validate_vk(cls, v: str) -> str:
-        if not isinstance(v, str) or not v.strip():
-            raise ValueError("Поле vk не может быть пустым")
-        return v.strip()
+    def validate_vk(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise TypeError("Поле vk должно быть строкой")
+        return v.strip() or None
 
     @model_validator(mode="after")
     def validate_access_code_field(self) -> "WebContinueRequest":
@@ -91,8 +93,8 @@ class WebContinueResponse(BaseModel):
     status: Literal["ok", "needs_registration"]
     action: Literal["login", "register"]
     role: str
-    vk_handle: str
-    vk_url: str
+    vk_handle: str | None = None
+    vk_url: str | None = None
     login: str | None = None
     first_name: str | None = None
     last_name: str | None = None

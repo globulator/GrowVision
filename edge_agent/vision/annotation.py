@@ -357,7 +357,7 @@ def draw_cv_annotations(
         )
 
     if has_aruco and has_metric_area:
-        area_str = f"{total_area_cm2:.1f} см²"
+        area_str = f"{round(total_area_cm2, 1):.1f} см²"
     else:
         area_str = f"{round(total_area_px)} px"
     plants_count_str = f"Обнаружено кустов: {plants_count}"
