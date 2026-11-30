@@ -228,11 +228,16 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
-  controlRelayTest: (target = 'all') =>
-    request('/api/control/relay-test', {
+  controlRelayTest: (target = 'all', channel = null) => {
+    const body = { target };
+    if (channel) {
+      body.channel = channel;
+    }
+    return request('/api/control/relay-test', {
       method: 'POST',
-      body: JSON.stringify({ target }),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
   controlDayNight: (payload) =>
     request('/api/control/day-night', {
       method: 'POST',

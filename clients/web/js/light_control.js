@@ -6,12 +6,19 @@ import { Modal, showToast } from './dialogs.js';
 
 let currentRole = 'guest';
 let lightModalCtrl = null;
+const channelBrightnessTimers = new Map();
+
+function clearAllBrightnessTimers() {
+  channelBrightnessTimers.forEach((timerId) => clearTimeout(timerId));
+  channelBrightnessTimers.clear();
+}
 
 function getLightModalCtrl() {
   if (!lightModalCtrl) {
     lightModalCtrl = new Modal('modal-light-control', {
       closeBtn: 'modal-light-control-close',
       onClose: () => {
+        clearAllBrightnessTimers();
         showLightError('');
       },
     });
@@ -95,6 +102,307 @@ function formatGlobalModeSub(mode, isFlash) {
     return isFlash ? 'Принудительно выключена (все установки)' : 'Принудительно выключен (все установки)';
   }
   return 'По индивидуальным настройкам установок';
+}
+
+function normalizePinMode(rawMode, isRgb = false) {
+  const norm = String(rawMode || '').trim().toLowerCase();
+  if (norm === 'pwm' || norm === 'relay') return norm;
+  return isRgb ? 'pwm' : 'relay';
+}
+
+function clampBrightness(rawVal, fallback = 100) {
+  const num = Number(rawVal);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+async function handleChannelRelayTest(instId, channel, instName, btnEl) {
+  if (!btnEl || btnEl.disabled) return;
+  showLightError('');
+  const origLabel = btnEl.textContent;
+  btnEl.disabled = true;
+  btnEl.textContent = 'Тест...';
+
+  try {
+    const res = await api.controlRelayTest(instId, channel);
+    if (res && res.status === 'error') {
+      throw new Error(res.result_message || 'Ошибка теста канала');
+    }
+    const chLabel = channel === 'flash' ? 'Вспышка' : 'Основной свет';
+    showToast(
+      (res && res.result_message) || `${chLabel} «${instName}»: тест выполнен`
+    );
+    await refreshRelaysState();
+  } catch (err) {
+    showLightError(err.message || 'Не удалось выполнить тест канала');
+  } finally {
+    if (btnEl.isConnected) {
+      btnEl.textContent = origLabel;
+      btnEl.disabled = false;
+    }
+  }
+}
+
+async function handleChannelToggle(instId, channel, checkbox, stateStrong, instName) {
+  const isFlash = channel === 'flash';
+  const nextState = Boolean(checkbox.checked);
+  showLightError('');
+  checkbox.disabled = true;
+
+  try {
+    const res = isFlash
+      ? await api.controlLightFlash(instId, nextState)
+      : await api.controlLightMain(instId, nextState);
+    if (res && res.status === 'error') {
+      throw new Error(res.result_message || 'Ошибка переключения канала');
+    }
+    const eff =
+      res && res.effective_state !== undefined ? Boolean(res.effective_state) : nextState;
+    if (stateStrong) {
+      stateStrong.textContent = eff ? 'ВКЛ' : 'ВЫКЛ';
+    }
+    showToast(
+      isFlash
+        ? `Вспышка «${instName}»: ${eff ? 'включена' : 'выключена'}`
+        : `Основной свет «${instName}»: ${eff ? 'включён' : 'выключен'}`
+    );
+    await refreshRelaysState();
+    if (typeof onLightChangedCallback === 'function') {
+      await onLightChangedCallback();
+    }
+  } catch (err) {
+    checkbox.checked = !nextState;
+    showLightError(
+      err.message ||
+        (isFlash ? 'Не удалось переключить вспышку' : 'Не удалось переключить основной свет')
+    );
+  } finally {
+    if (checkbox.isConnected) {
+      checkbox.disabled = false;
+    }
+  }
+}
+
+async function sendChannelBrightness(
+  instId,
+  channel,
+  brightness,
+  { refreshAfter = false, checkbox = null, stateStrong = null } = {}
+) {
+  const isFlash = channel === 'flash';
+  showLightError('');
+  try {
+    const res = isFlash
+      ? await api.controlLightFlash(instId, { brightness })
+      : await api.controlLightMain(instId, { brightness });
+    if (res && res.status === 'error') {
+      throw new Error(res.result_message || 'Ошибка изменения яркости');
+    }
+    const eff =
+      res && res.effective_state !== undefined
+        ? Boolean(res.effective_state)
+        : brightness > 0;
+    if (checkbox) checkbox.checked = eff;
+    if (stateStrong) stateStrong.textContent = eff ? 'ВКЛ' : 'ВЫКЛ';
+    if (refreshAfter) {
+      await refreshRelaysState();
+      if (typeof onLightChangedCallback === 'function') {
+        await onLightChangedCallback();
+      }
+    }
+  } catch (err) {
+    showLightError(err.message || 'Не удалось изменить яркость');
+  }
+}
+
+function scheduleChannelBrightness(instId, channel, rawVal, options = {}) {
+  const brightness = clampBrightness(rawVal, 100);
+  const timerKey = `${instId}:${channel}`;
+  if (channelBrightnessTimers.has(timerKey)) {
+    clearTimeout(channelBrightnessTimers.get(timerKey));
+    channelBrightnessTimers.delete(timerKey);
+  }
+  if (options.immediate) {
+    sendChannelBrightness(instId, channel, brightness, {
+      ...options,
+      refreshAfter: true,
+    });
+    return;
+  }
+  const timerId = setTimeout(() => {
+    channelBrightnessTimers.delete(timerKey);
+    sendChannelBrightness(instId, channel, brightness, {
+      ...options,
+      refreshAfter: false,
+    });
+  }, 160);
+  channelBrightnessTimers.set(timerKey, timerId);
+}
+
+function buildChannelControlRow(item, channel) {
+  const instId = Number(item.installation_id ?? item.id);
+  const isFlash = channel === 'flash';
+  const isRgb = Boolean(isFlash ? item.flash_is_rgb : item.light_is_rgb);
+  const pinMode = normalizePinMode(
+    isFlash ? item.flash_pin_mode : item.light_pin_mode,
+    isRgb
+  );
+  const gpioPin = isFlash ? item.flash_gpio_pin : item.light_gpio_pin;
+  const effState = Boolean(isFlash ? item.flash_state : item.light_state);
+  const indState = isFlash
+    ? item.individual_flash_state !== undefined
+      ? Boolean(item.individual_flash_state)
+      : effState
+    : item.individual_light_state !== undefined
+      ? Boolean(item.individual_light_state)
+      : effState;
+  const isLocked = Boolean(isFlash ? item.flash_locked : item.light_locked);
+  const lockReason = isFlash
+    ? 'Заблокировано глобальным режимом'
+    : item.light_lock_reason || 'Заблокировано';
+  const brightness = clampBrightness(
+    isFlash ? item.flash_brightness : item.light_brightness,
+    effState ? 100 : 0
+  );
+  const channelTitle = isFlash ? 'Вспышка' : 'Основной свет';
+  const colorHex = isFlash ? item.flash_color : item.light_color;
+
+  const row = document.createElement('div');
+  row.className = 'light-inst-channel';
+  row.dataset.instId = String(instId);
+  row.dataset.channel = channel;
+  row.dataset.pinMode = pinMode;
+
+  const top = document.createElement('div');
+  top.className = 'light-inst-channel-top';
+
+  const info = document.createElement('div');
+  info.className = 'light-inst-channel-info';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'light-inst-channel-title-row';
+
+  if (isRgb && colorHex) {
+    const swatch = document.createElement('span');
+    swatch.className = 'unit-light-swatch';
+    swatch.style.backgroundColor = String(colorHex);
+    swatch.title = `Цвет RGB: ${colorHex}`;
+    titleRow.appendChild(swatch);
+  }
+
+  const titleEl = document.createElement('span');
+  titleEl.className = 'light-inst-channel-title';
+  titleEl.textContent = channelTitle;
+  titleRow.appendChild(titleEl);
+
+  const modeBadge = document.createElement('span');
+  modeBadge.className = `pin-mode-badge${pinMode === 'pwm' ? ' is-pwm' : ''}`;
+  modeBadge.textContent = pinMode === 'pwm' ? 'ШИМ' : 'Реле';
+  titleRow.appendChild(modeBadge);
+
+  info.appendChild(titleRow);
+
+  const metaEl = document.createElement('span');
+  metaEl.className = 'light-inst-channel-meta';
+  metaEl.appendChild(document.createTextNode(`GPIO ${gpioPin} · `));
+  const stateStrong = document.createElement('strong');
+  stateStrong.textContent = effState ? 'ВКЛ' : 'ВЫКЛ';
+  metaEl.appendChild(stateStrong);
+  info.appendChild(metaEl);
+
+  if (isLocked) {
+    const lockEl = document.createElement('span');
+    lockEl.className = 'unit-light-locked-hint';
+    lockEl.textContent = lockReason;
+    info.appendChild(lockEl);
+  }
+
+  const controls = document.createElement('div');
+  controls.className = 'light-inst-channel-controls';
+
+  const testBtn = document.createElement('button');
+  testBtn.type = 'button';
+  testBtn.className = 'btn btn-secondary btn-compact light-channel-test-btn';
+  testBtn.dataset.instId = String(instId);
+  testBtn.dataset.channel = channel;
+  testBtn.textContent = isRgb ? 'Тест RGB' : 'Тест';
+  testBtn.title = `Тест канала «${channelTitle}»`;
+  testBtn.addEventListener('click', () =>
+    handleChannelRelayTest(instId, channel, item.name, testBtn)
+  );
+  controls.appendChild(testBtn);
+
+  const toggleLabel = document.createElement('label');
+  toggleLabel.className = 'toggle-switch';
+  toggleLabel.setAttribute('aria-label', `${channelTitle} «${item.name}»`);
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = isLocked ? effState : indState;
+  checkbox.disabled = isLocked;
+  checkbox.addEventListener('change', () =>
+    handleChannelToggle(instId, channel, checkbox, stateStrong, item.name)
+  );
+  const sliderSpan = document.createElement('span');
+  sliderSpan.className = 'toggle-slider';
+  toggleLabel.appendChild(checkbox);
+  toggleLabel.appendChild(sliderSpan);
+  controls.appendChild(toggleLabel);
+
+  top.appendChild(info);
+  top.appendChild(controls);
+  row.appendChild(top);
+
+  if (pinMode === 'pwm') {
+    const brRow = document.createElement('div');
+    brRow.className = 'light-inst-brightness-row';
+
+    const brLabel = document.createElement('label');
+    brLabel.className = 'light-inst-brightness-label';
+    const sliderId = `light-inst-${instId}-${channel}-brightness`;
+    brLabel.setAttribute('for', sliderId);
+    brLabel.textContent = 'Яркость';
+
+    const brSlider = document.createElement('input');
+    brSlider.type = 'range';
+    brSlider.id = sliderId;
+    brSlider.className = 'light-inst-brightness-slider';
+    brSlider.min = '0';
+    brSlider.max = '100';
+    brSlider.step = '1';
+    brSlider.value = String(brightness);
+    brSlider.disabled = isLocked;
+    brSlider.setAttribute('aria-label', `Яркость «${channelTitle}» (${item.name})`);
+
+    const brVal = document.createElement('span');
+    brVal.className = 'light-inst-brightness-val';
+    brVal.textContent = `${brightness}%`;
+
+    brSlider.addEventListener('input', (e) => {
+      const val = clampBrightness(e.target.value, brightness);
+      brVal.textContent = `${val}%`;
+      scheduleChannelBrightness(instId, channel, val, {
+        immediate: false,
+        checkbox,
+        stateStrong,
+      });
+    });
+    brSlider.addEventListener('change', (e) => {
+      const val = clampBrightness(e.target.value, brightness);
+      brVal.textContent = `${val}%`;
+      scheduleChannelBrightness(instId, channel, val, {
+        immediate: true,
+        checkbox,
+        stateStrong,
+      });
+    });
+
+    brRow.appendChild(brLabel);
+    brRow.appendChild(brSlider);
+    brRow.appendChild(brVal);
+    row.appendChild(brRow);
+  }
+
+  return row;
 }
 
 function renderRelaysState(relaysData) {
@@ -206,20 +514,33 @@ function renderRelaysState(relaysData) {
   if (listEl) {
     listEl.innerHTML = '';
     insts.forEach((item) => {
-      const row = document.createElement('div');
-      row.className = 'light-inst-chip';
-      const lText = item.light_state ? 'ВКЛ' : 'ВЫКЛ';
-      const fText =
-        item.flash_gpio_pin === item.light_gpio_pin
-          ? 'общий пин'
-          : item.flash_state
-            ? 'ВКЛ'
-            : 'ВЫКЛ';
-      row.innerHTML = `
-        <span class="light-inst-name">${item.name}</span>
-        <span class="light-inst-pins">Свет GPIO ${item.light_gpio_pin}: <strong>${lText}</strong> · Вспышка GPIO ${item.flash_gpio_pin}: <strong>${fText}</strong></span>
-      `;
-      listEl.appendChild(row);
+      const card = document.createElement('div');
+      card.className = 'light-inst-chip';
+
+      const header = document.createElement('div');
+      header.className = 'light-inst-header';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'light-inst-name';
+      nameEl.textContent = item.name || `Установка #${item.installation_id ?? item.id}`;
+      header.appendChild(nameEl);
+
+      if (item.flash_gpio_pin === item.light_gpio_pin) {
+        const sharedHint = document.createElement('span');
+        sharedHint.className = 'light-inst-pins';
+        sharedHint.textContent = 'общий пин';
+        header.appendChild(sharedHint);
+      }
+
+      card.appendChild(header);
+
+      const channelsWrap = document.createElement('div');
+      channelsWrap.className = 'light-inst-channels';
+      channelsWrap.appendChild(buildChannelControlRow(item, 'light'));
+      channelsWrap.appendChild(buildChannelControlRow(item, 'flash'));
+      card.appendChild(channelsWrap);
+
+      listEl.appendChild(card);
     });
   }
 }
