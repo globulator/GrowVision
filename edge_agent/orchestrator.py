@@ -237,7 +237,9 @@ class EdgeOrchestrator:
         self._camera_segmentation_modes: dict[str, str] = {}
         self._last_server_segmentation_modes: dict[str, str] = {}
         self._seg_mode_updated_at: dict[str, float] = {}
-        self._last_server_light_states: dict[int, tuple[bool, bool, str, str]] = {}
+        self._last_server_light_states: dict[
+            int, tuple[bool, bool, str, str, str, str, int, int]
+        ] = {}
         self._last_server_global_light_modes: tuple[str, str] | None = None
         snap_handler = SnapCommandHandler()
         self._command_handlers: dict[str, BaseCommandHandler] = {
@@ -331,6 +333,45 @@ class EdgeOrchestrator:
         raw_color = getattr(inst, "flash_color" if is_flash else "light_color", None)
         return normalize_hex_color(raw_color, default=DEFAULT_COLOR_HEX)
 
+    @staticmethod
+    def _extract_channel_pin_mode(
+        inst: Any, *, is_flash: bool, pins: list[int] | None = None
+    ) -> str:
+        pin_list = (
+            pins
+            if pins is not None
+            else EdgeOrchestrator._extract_channel_pins(inst, is_flash=is_flash)
+        )
+        default_mode = "pwm" if len(pin_list) == 3 else "relay"
+        if inst is None:
+            return default_mode
+        raw_mode = getattr(
+            inst, "flash_pin_mode" if is_flash else "light_pin_mode", None
+        )
+        if raw_mode is None:
+            return default_mode
+        norm = str(raw_mode).strip().lower()
+        return norm if norm in ("relay", "pwm") else default_mode
+
+    @staticmethod
+    def _parse_brightness_or_none(raw_val: Any) -> int | None:
+        if raw_val is None:
+            return None
+        try:
+            return max(0, min(100, round(float(raw_val))))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _extract_channel_brightness(inst: Any, *, is_flash: bool) -> int:
+        if inst is None:
+            return 100
+        raw_val = getattr(
+            inst, "flash_brightness" if is_flash else "light_brightness", None
+        )
+        parsed = EdgeOrchestrator._parse_brightness_or_none(raw_val)
+        return 100 if parsed is None else parsed
+
     def init_installations_light(self) -> None:
         """Инициализирует целевые состояния света и вспышки новых установок под аппаратным мьютексом."""
         new_insts = [
@@ -354,16 +395,36 @@ class EdgeOrchestrator:
                 f_pins = self._extract_channel_pins(inst, is_flash=True)
                 l_color = self._extract_channel_color(inst, is_flash=False)
                 f_color = self._extract_channel_color(inst, is_flash=True)
+                l_mode = self._extract_channel_pin_mode(
+                    inst, is_flash=False, pins=l_pins
+                )
+                f_mode = self._extract_channel_pin_mode(
+                    inst, is_flash=True, pins=f_pins
+                )
+                l_brightness = self._extract_channel_brightness(inst, is_flash=False)
+                f_brightness = self._extract_channel_brightness(inst, is_flash=True)
                 srv_light = bool(getattr(inst, "light_state", True))
                 srv_flash = bool(getattr(inst, "flash_state", False))
 
                 l_arg: int | list[int] = l_pins[0] if len(l_pins) == 1 else l_pins
-                self.hardware.set_light(l_arg, srv_light, source="init", color=l_color)
+                self.hardware.set_light(
+                    l_arg,
+                    srv_light,
+                    source="init",
+                    color=l_color,
+                    pin_mode=l_mode,
+                    brightness=l_brightness,
+                )
 
                 if set(f_pins) != set(l_pins):
                     f_arg: int | list[int] = f_pins[0] if len(f_pins) == 1 else f_pins
                     self.hardware.set_flash(
-                        f_arg, srv_flash, source="init", color=f_color
+                        f_arg,
+                        srv_flash,
+                        source="init",
+                        color=f_color,
+                        pin_mode=f_mode,
+                        brightness=f_brightness,
                     )
 
                 self._last_server_light_states[inst.id] = (
@@ -371,6 +432,10 @@ class EdgeOrchestrator:
                     srv_flash,
                     l_color,
                     f_color,
+                    l_mode,
+                    f_mode,
+                    l_brightness,
+                    f_brightness,
                 )
                 self._initialized_installations.add(
                     (inst.id, inst.light_gpio_pin, inst.flash_gpio_pin)
@@ -404,12 +469,25 @@ class EdgeOrchestrator:
             f_pins = self._extract_channel_pins(inst, is_flash=True)
             l_color = self._extract_channel_color(inst, is_flash=False)
             f_color = self._extract_channel_color(inst, is_flash=True)
+            l_mode = self._extract_channel_pin_mode(inst, is_flash=False, pins=l_pins)
+            f_mode = self._extract_channel_pin_mode(inst, is_flash=True, pins=f_pins)
+            l_brightness = self._extract_channel_brightness(inst, is_flash=False)
+            f_brightness = self._extract_channel_brightness(inst, is_flash=True)
             key = (inst.id, inst.light_gpio_pin, inst.flash_gpio_pin)
             if key not in self._initialized_installations:
                 continue
             srv_light = bool(getattr(inst, "light_state", True))
             srv_flash = bool(getattr(inst, "flash_state", False))
-            next_tuple = (srv_light, srv_flash, l_color, f_color)
+            next_tuple = (
+                srv_light,
+                srv_flash,
+                l_color,
+                f_color,
+                l_mode,
+                f_mode,
+                l_brightness,
+                f_brightness,
+            )
             if (
                 not global_modes_changed
                 and self._last_server_light_states.get(inst.id) == next_tuple
@@ -421,6 +499,8 @@ class EdgeOrchestrator:
                     l_pins,
                     srv_light,
                     color=l_color,
+                    pin_mode=l_mode,
+                    brightness=l_brightness,
                     role="light",
                     apply_if_idle=True,
                     source="heartbeat_sync",
@@ -430,6 +510,8 @@ class EdgeOrchestrator:
                         f_pins,
                         srv_flash,
                         color=f_color,
+                        pin_mode=f_mode,
+                        brightness=f_brightness,
                         role="flash",
                         apply_if_idle=True,
                         source="heartbeat_sync",
@@ -454,10 +536,24 @@ class EdgeOrchestrator:
                         )
             else:
                 l_arg: int | list[int] = l_pins[0] if len(l_pins) == 1 else l_pins
-                self.hardware.set_light(l_arg, srv_light, source="heartbeat_sync")
+                self.hardware.set_light(
+                    l_arg,
+                    srv_light,
+                    source="heartbeat_sync",
+                    color=l_color,
+                    pin_mode=l_mode,
+                    brightness=l_brightness,
+                )
                 if set(f_pins) != set(l_pins):
                     f_arg: int | list[int] = f_pins[0] if len(f_pins) == 1 else f_pins
-                    self.hardware.set_flash(f_arg, srv_flash, source="heartbeat_sync")
+                    self.hardware.set_flash(
+                        f_arg,
+                        srv_flash,
+                        source="heartbeat_sync",
+                        color=f_color,
+                        pin_mode=f_mode,
+                        brightness=f_brightness,
+                    )
 
     def trigger_async_flush(self) -> None:
         """Запускает выгрузку офлайн-очереди в отдельном потоке под замком (до 10 пакетов)."""
@@ -757,6 +853,8 @@ class EdgeOrchestrator:
             payload.get("pins") if isinstance(payload.get("pins"), list) else None
         )
         payload_color = payload.get("color")
+        payload_pin_mode = payload.get("pin_mode")
+        payload_brightness = payload.get("brightness")
 
         for inst in targets:
             inst_pins = (
@@ -806,12 +904,46 @@ class EdgeOrchestrator:
             if target_color is None:
                 target_color = self._extract_channel_color(inst, is_flash=is_flash)
 
+            target_pin_mode: str | None = None
+            if payload_pin_mode is not None and not cmd.is_global:
+                raw_pm = str(payload_pin_mode).strip().lower()
+                if raw_pm in ("relay", "pwm"):
+                    target_pin_mode = raw_pm
+            elif raw_inst_states is not None and str(inst.id) in raw_inst_states:
+                inst_entry = raw_inst_states[str(inst.id)]
+                pm_key = "flash_pin_mode" if is_flash else "light_pin_mode"
+                if isinstance(inst_entry, dict) and inst_entry.get(pm_key):
+                    raw_pm = str(inst_entry[pm_key]).strip().lower()
+                    if raw_pm in ("relay", "pwm"):
+                        target_pin_mode = raw_pm
+            if target_pin_mode is None:
+                target_pin_mode = self._extract_channel_pin_mode(
+                    inst, is_flash=is_flash, pins=inst_pins
+                )
+
+            target_brightness: int | None = None
+            if payload_brightness is not None and not cmd.is_global:
+                target_brightness = self._parse_brightness_or_none(payload_brightness)
+            elif raw_inst_states is not None and str(inst.id) in raw_inst_states:
+                inst_entry = raw_inst_states[str(inst.id)]
+                br_key = "flash_brightness" if is_flash else "light_brightness"
+                if isinstance(inst_entry, dict) and inst_entry.get(br_key) is not None:
+                    target_brightness = self._parse_brightness_or_none(
+                        inst_entry[br_key]
+                    )
+            if target_brightness is None:
+                target_brightness = self._extract_channel_brightness(
+                    inst, is_flash=is_flash
+                )
+
             role = "flash" if is_flash else "light"
             if callable(ch_setter):
                 applied_now = ch_setter(
                     inst_pins,
                     target_state,
                     color=target_color,
+                    pin_mode=target_pin_mode,
+                    brightness=target_brightness,
                     role=role,
                     apply_if_idle=True,
                     source="manual",
@@ -833,10 +965,24 @@ class EdgeOrchestrator:
                 arg: int | list[int] = (
                     inst_pins[0] if len(inst_pins) == 1 else inst_pins
                 )
-                self.hardware.set_flash(arg, target_state, source="manual")
+                self.hardware.set_flash(
+                    arg,
+                    target_state,
+                    source="manual",
+                    color=target_color,
+                    pin_mode=target_pin_mode,
+                    brightness=target_brightness,
+                )
             else:
                 arg = inst_pins[0] if len(inst_pins) == 1 else inst_pins
-                self.hardware.set_light(arg, target_state, source="manual")
+                self.hardware.set_light(
+                    arg,
+                    target_state,
+                    source="manual",
+                    color=target_color,
+                    pin_mode=target_pin_mode,
+                    brightness=target_brightness,
+                )
 
             applied_values.append(target_state)
             for pin in inst_pins:
@@ -887,6 +1033,8 @@ class EdgeOrchestrator:
         initial_states: dict[int, bool] = {}
         rgb_channels: list[list[int]] = []
         initial_colors: dict[tuple[int, ...], str] = {}
+        channel_modes: dict[tuple[int, ...], str] = {}
+        initial_brightness: dict[tuple[int, ...], int] = {}
         pin_roles = getattr(self.hardware, "_pin_roles", None)
 
         for ch in payload_channels:
@@ -896,6 +1044,7 @@ class EdgeOrchestrator:
             if not isinstance(ch_pins, list) or not ch_pins:
                 continue
             norm_pins = [int(p) for p in ch_pins]
+            ch_key = tuple(norm_pins)
             pins.extend(norm_pins)
             ch_role = str(ch.get("role") or "gpio")
             ch_state = ch.get("state")
@@ -904,10 +1053,18 @@ class EdgeOrchestrator:
                     pin_roles[p] = ch_role
                 if ch_state is not None:
                     initial_states[p] = bool(ch_state)
+            if ch.get("pin_mode") is not None:
+                raw_pm = str(ch["pin_mode"]).strip().lower()
+                if raw_pm in ("relay", "pwm"):
+                    channel_modes[ch_key] = raw_pm
+            if ch.get("brightness") is not None:
+                parsed_br = self._parse_brightness_or_none(ch["brightness"])
+                if parsed_br is not None:
+                    initial_brightness[ch_key] = parsed_br
             if len(norm_pins) == 3:
                 if norm_pins not in rgb_channels:
                     rgb_channels.append(norm_pins)
-                initial_colors[tuple(norm_pins)] = normalize_hex_color(
+                initial_colors[ch_key] = normalize_hex_color(
                     ch.get("color"), default=DEFAULT_COLOR_HEX
                 )
 
@@ -915,6 +1072,13 @@ class EdgeOrchestrator:
             l_pins = self._extract_channel_pins(inst, is_flash=False)
             f_pins = self._extract_channel_pins(inst, is_flash=True)
             pins.extend(l_pins + f_pins)
+
+            l_mode = self._extract_channel_pin_mode(inst, is_flash=False, pins=l_pins)
+            f_mode = self._extract_channel_pin_mode(inst, is_flash=True, pins=f_pins)
+            l_br = self._extract_channel_brightness(inst, is_flash=False)
+            f_br = self._extract_channel_brightness(inst, is_flash=True)
+            channel_modes.setdefault(tuple(l_pins), l_mode)
+            initial_brightness.setdefault(tuple(l_pins), l_br)
 
             for p in l_pins:
                 if isinstance(pin_roles, dict) and p not in pin_roles:
@@ -927,6 +1091,8 @@ class EdgeOrchestrator:
                     )
 
             if set(f_pins) != set(l_pins):
+                channel_modes.setdefault(tuple(f_pins), f_mode)
+                initial_brightness.setdefault(tuple(f_pins), f_br)
                 for p in f_pins:
                     if isinstance(pin_roles, dict) and p not in pin_roles:
                         pin_roles[p] = "flash"
@@ -965,7 +1131,29 @@ class EdgeOrchestrator:
         ch_setter = getattr(self.hardware, "set_desired_channel_state", None)
         desired_setter = getattr(self.hardware, "set_desired_pin_state", None)
         if callable(ch_setter):
+            for ch_key, ch_mode in channel_modes.items():
+                ch_list = list(ch_key)
+                ch_role = (
+                    pin_roles.get(ch_list[0], "light")
+                    if isinstance(pin_roles, dict)
+                    else "light"
+                )
+                ch_setter(
+                    ch_list,
+                    initial_states.get(ch_list[0], False),
+                    color=initial_colors.get(ch_key, DEFAULT_COLOR_HEX)
+                    if len(ch_list) == 3
+                    else None,
+                    pin_mode=ch_mode,
+                    brightness=initial_brightness.get(ch_key),
+                    role=ch_role,
+                    apply_if_idle=False,
+                    source="sync",
+                )
             for ch in rgb_channels:
+                ch_key = tuple(ch)
+                if ch_key in channel_modes:
+                    continue
                 ch_role = (
                     pin_roles.get(ch[0], "light")
                     if isinstance(pin_roles, dict)
@@ -974,7 +1162,8 @@ class EdgeOrchestrator:
                 ch_setter(
                     ch,
                     initial_states.get(ch[0], False),
-                    color=initial_colors.get(tuple(ch), DEFAULT_COLOR_HEX),
+                    color=initial_colors.get(ch_key, DEFAULT_COLOR_HEX),
+                    brightness=initial_brightness.get(ch_key),
                     role=ch_role,
                     apply_if_idle=False,
                     source="sync",
@@ -1003,6 +1192,10 @@ class EdgeOrchestrator:
             test_kwargs["rgb_channels"] = rgb_channels
         if initial_colors:
             test_kwargs["initial_colors"] = initial_colors
+        if channel_modes:
+            test_kwargs["channel_modes"] = channel_modes
+        if initial_brightness:
+            test_kwargs["initial_brightness"] = initial_brightness
 
         restored = self.hardware.test_relay(pins, **test_kwargs)
         if not isinstance(restored, dict):
@@ -1177,6 +1370,10 @@ class EdgeOrchestrator:
         f_pins = self._extract_channel_pins(inst, is_flash=True)
         l_color = self._extract_channel_color(inst, is_flash=False)
         f_color = self._extract_channel_color(inst, is_flash=True)
+        l_mode = self._extract_channel_pin_mode(inst, is_flash=False, pins=l_pins)
+        f_mode = self._extract_channel_pin_mode(inst, is_flash=True, pins=f_pins)
+        l_brightness = self._extract_channel_brightness(inst, is_flash=False)
+        f_brightness = self._extract_channel_brightness(inst, is_flash=True)
         light_arg: int | list[int] = l_pins[0] if len(l_pins) == 1 else l_pins
         flash_arg: int | list[int] = f_pins[0] if len(f_pins) == 1 else f_pins
         same_pins = set(l_pins) == set(f_pins)
@@ -1188,15 +1385,27 @@ class EdgeOrchestrator:
                 flash_arg,
                 light_color=l_color,
                 flash_color=f_color,
+                light_pin_mode=l_mode,
+                flash_pin_mode=f_mode,
+                light_brightness=l_brightness,
+                flash_brightness=f_brightness,
             )
         try:
             if not same_pins:
-                self.hardware.set_light(light_arg, False, source="capture_warmup")
+                self.hardware.set_light(
+                    light_arg,
+                    False,
+                    source="capture_warmup",
+                    pin_mode=l_mode,
+                    brightness=l_brightness,
+                )
                 self.hardware.set_flash(
                     flash_arg,
                     True,
                     source="capture_warmup",
                     color=DEFAULT_COLOR_HEX,
+                    pin_mode=f_mode,
+                    brightness=f_brightness,
                 )
             else:
                 self.hardware.set_light(
@@ -1204,6 +1413,8 @@ class EdgeOrchestrator:
                     True,
                     source="capture_warmup",
                     color=DEFAULT_COLOR_HEX,
+                    pin_mode=l_mode,
+                    brightness=l_brightness,
                 )
 
             if self.config.hardware_mode != "mock":
@@ -1222,11 +1433,30 @@ class EdgeOrchestrator:
             return None
         finally:
             if callable(end_fn):
-                end_fn(light_arg, flash_arg)
+                end_fn(
+                    light_arg,
+                    flash_arg,
+                    light_pin_mode=l_mode,
+                    flash_pin_mode=f_mode,
+                    light_brightness=l_brightness,
+                    flash_brightness=f_brightness,
+                )
             else:
                 if not same_pins:
-                    self.hardware.set_flash(flash_arg, False, source="capture_warmup")
-                self.hardware.set_light(light_arg, True, source="capture_warmup")
+                    self.hardware.set_flash(
+                        flash_arg,
+                        False,
+                        source="capture_warmup",
+                        pin_mode=f_mode,
+                        brightness=f_brightness,
+                    )
+                self.hardware.set_light(
+                    light_arg,
+                    True,
+                    source="capture_warmup",
+                    pin_mode=l_mode,
+                    brightness=l_brightness,
+                )
 
     def _call_capture_sequence(
         self,
@@ -1242,6 +1472,10 @@ class EdgeOrchestrator:
         f_pins = self._extract_channel_pins(inst, is_flash=True)
         l_color = self._extract_channel_color(inst, is_flash=False)
         f_color = self._extract_channel_color(inst, is_flash=True)
+        l_mode = self._extract_channel_pin_mode(inst, is_flash=False, pins=l_pins)
+        f_mode = self._extract_channel_pin_mode(inst, is_flash=True, pins=f_pins)
+        l_brightness = self._extract_channel_brightness(inst, is_flash=False)
+        f_brightness = self._extract_channel_brightness(inst, is_flash=True)
         light_arg: int | list[int] = l_pins[0] if len(l_pins) == 1 else l_pins
         flash_arg: int | list[int] = f_pins[0] if len(f_pins) == 1 else f_pins
         return self.hardware.capture_frame_with_sequence(
@@ -1254,6 +1488,10 @@ class EdgeOrchestrator:
             frame_index=frame_index,
             light_color=l_color,
             flash_color=f_color,
+            light_pin_mode=l_mode,
+            flash_pin_mode=f_mode,
+            light_brightness=l_brightness,
+            flash_brightness=f_brightness,
         )
 
     def _capture_frame_for_camera(

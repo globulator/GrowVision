@@ -13,6 +13,7 @@ from typing import Any
 
 import psutil
 
+import shared.pins as _shared_pins
 from shared.logger import get_logger
 from shared.pins import (
     DEFAULT_COLOR_HEX,
@@ -24,6 +25,58 @@ from shared.pins import (
 from shared.schemas import DetectedCamera, HeartbeatHardware
 
 logger = get_logger("edge_agent.hardware")
+
+
+def _fallback_relay_rgb_cycle_steps() -> list[tuple[bool, bool, bool]]:
+    """Дискретный 6-шаговый цикл смешения RGB-каналов + выкл для режима relay."""
+    return [
+        (True, False, False),
+        (True, True, False),
+        (False, True, False),
+        (False, True, True),
+        (False, False, True),
+        (True, False, True),
+        (False, False, False),
+    ]
+
+
+_relay_rgb_cycle_steps = getattr(
+    _shared_pins, "relay_rgb_cycle_steps", _fallback_relay_rgb_cycle_steps
+)
+
+
+def _coerce_rgb_bool_step(step: Any) -> tuple[bool, bool, bool]:
+    """Нормализует шаг цикла RGB-реле (кортеж из 3 bool или HEX-строку) к (bool, bool, bool)."""
+    if isinstance(step, (tuple, list)) and len(step) == 3:
+        return (bool(step[0]), bool(step[1]), bool(step[2]))
+    if isinstance(step, str):
+        r, g, b = hex_to_rgb01(step)
+        return (r > 0.0, g > 0.0, b > 0.0)
+    raise ValueError(f"Некорректный шаг дискретного RGB-цикла: {step!r}")
+
+
+def _normalize_pin_mode(pin_mode: Any, pin_count: int) -> str:
+    """Нормализует режим канала ('relay' или 'pwm') с дефолтом по количеству пинов."""
+    default_mode = "pwm" if pin_count == 3 else "relay"
+    if pin_mode is None:
+        return default_mode
+    raw = str(pin_mode).strip().lower()
+    if raw in ("relay", "pwm"):
+        return raw
+    return default_mode
+
+
+def _normalize_brightness(brightness: Any, default: int = 100) -> int:
+    """Нормализует яркость канала в диапазон 0..100."""
+    fallback = max(0, min(100, int(default)))
+    if brightness is None:
+        return fallback
+    try:
+        val = round(float(brightness))
+    except (TypeError, ValueError):
+        return fallback
+    return max(0, min(100, val))
+
 
 BOOT_TIME = time.time()
 
@@ -316,6 +369,7 @@ class RpiGpioBackend(GpioBackend):
             pwm_dev = self._pwm_devices.pop(pin)
             with contextlib.suppress(Exception):
                 pwm_dev.off()
+            with contextlib.suppress(Exception):
                 pwm_dev.close()
         if pin not in self._gpio_devices:
             try:
@@ -337,6 +391,7 @@ class RpiGpioBackend(GpioBackend):
             gpio_dev = self._gpio_devices.pop(pin)
             with contextlib.suppress(Exception):
                 gpio_dev.off()
+            with contextlib.suppress(Exception):
                 gpio_dev.close()
         if pin not in self._pwm_devices:
             try:
@@ -364,9 +419,10 @@ class RpiGpioBackend(GpioBackend):
 
     def set_pwm(self, pin: int, duty: float) -> None:
         """Устанавливает коэффициент ШИМ для GPIO-пина через PWMOutputDevice."""
-        dev = self._get_pwm_device(pin, initial_value=duty)
+        norm_duty = max(0.0, min(1.0, float(duty)))
+        dev = self._get_pwm_device(pin, initial_value=norm_duty)
         if dev:
-            dev.value = duty
+            dev.value = norm_duty
 
     def get_pin_state(self, pin: int, default: bool | None = False) -> bool | None:
         """Читает состояние известного OutputDevice/PWMOutputDevice без создания нового объекта."""
@@ -425,8 +481,9 @@ class MockGpioBackend(GpioBackend):
 
     def set_pwm(self, pin: int, duty: float) -> None:
         """Сохраняет коэффициент ШИМ и соответствующее логическое состояние пина."""
-        self._mock_pwm[pin] = duty
-        self._mock_pins[pin] = duty > 0.0
+        norm_duty = max(0.0, min(1.0, float(duty)))
+        self._mock_pwm[pin] = norm_duty
+        self._mock_pins[pin] = norm_duty > 0.0
 
     def get_pin_state(self, pin: int, default: bool | None = False) -> bool | None:
         """Возвращает состояние пина из mock-словарей или default."""
@@ -490,6 +547,10 @@ class HardwareManager:
         self._desired_pin_states: dict[int, bool] = {}
         self._desired_channel_colors: dict[tuple[int, ...], str] = {}
         self._channel_colors: dict[tuple[int, ...], str] = {}
+        self._pin_modes: dict[int, str] = {}
+        self._channel_modes: dict[tuple[int, ...], str] = {}
+        self._desired_channel_brightness: dict[tuple[int, ...], int] = {}
+        self._channel_brightness: dict[tuple[int, ...], int] = {}
         self._capturing_pins: dict[int, int] = {}
         self._pin_roles: dict[int, str] = {}
         self._pin_active_since: dict[int, float] = {}
@@ -576,6 +637,42 @@ class HardwareManager:
                 f"(level={level_label}, mode={self.mode}, source={source})"
             )
 
+    _TRANSIENT_GPIO_SOURCES = frozenset(
+        {
+            "capture_warmup",
+            "capture_restore",
+            "relay_test",
+            "relay_test_rainbow",
+            "relay_test_ramp",
+            "relay_test_cycle",
+        }
+    )
+
+    def get_pin_mode(self, pin: int, default: str = "relay") -> str:
+        """Возвращает сохранённый режим пина ('relay' или 'pwm')."""
+        with self._light_state_lock:
+            return self._pin_modes.get(pin, default)
+
+    def get_channel_mode(self, pins: int | list[int]) -> str:
+        """Возвращает сохранённый режим канала ('relay' или 'pwm') с учётом дефолта."""
+        pin_list = parse_gpio_pins(pins)
+        key = tuple(pin_list)
+        default_mode = "pwm" if len(pin_list) == 3 else "relay"
+        with self._light_state_lock:
+            if key in self._channel_modes:
+                return self._channel_modes[key]
+            if len(pin_list) == 1:
+                return self._pin_modes.get(pin_list[0], default_mode)
+            return default_mode
+
+    def get_desired_channel_brightness(
+        self, pins: int | list[int], default: int = 100
+    ) -> int:
+        """Возвращает актуальную целевую яркость канала (0..100)."""
+        pin_tuple = tuple(parse_gpio_pins(pins))
+        with self._light_state_lock:
+            return self._desired_channel_brightness.get(pin_tuple, default)
+
     def set_pin(
         self,
         pin: int,
@@ -590,6 +687,9 @@ class HardwareManager:
             effective_role = role
         else:
             effective_role = self._pin_roles.setdefault(pin, "gpio")
+        if source not in self._TRANSIENT_GPIO_SOURCES:
+            self._pin_modes[pin] = "relay"
+            self._channel_modes[(pin,)] = "relay"
 
         was_initialized = pin in self._pin_states
         old_state = self._pin_states.get(pin)
@@ -627,13 +727,16 @@ class HardwareManager:
         role: str = "gpio",
         source: str = "manual",
     ) -> None:
-        """Устанавливает коэффициент ШИМ (0.0..1.0) для одного канала RGB-ленты."""
+        """Устанавливает коэффициент ШИМ (0.0..1.0) для пина."""
         norm_duty = round(max(0.0, min(1.0, float(duty))), 4)
         norm_state = norm_duty > 0.0
         if role != "gpio":
             self._pin_roles[pin] = role
         else:
             self._pin_roles.setdefault(pin, "gpio")
+        if source not in self._TRANSIENT_GPIO_SOURCES:
+            self._pin_modes[pin] = "pwm"
+            self._channel_modes[(pin,)] = "pwm"
 
         old_state = self._pin_states.get(pin)
         self._gpio_backend.set_pwm(pin, norm_duty)
@@ -654,21 +757,133 @@ class HardwareManager:
         color: str = DEFAULT_COLOR_HEX,
         role: str = "light",
         source: str = "manual",
+        pin_mode: str | None = None,
+        brightness: int | None = None,
     ) -> None:
-        """Управляет 3-пиновой RGB-лентой по целевому HEX-цвету (#RRGGBB)."""
+        """Управляет 3-пиновой RGB-лентой в режиме PWM (с яркостью) или Relay (0/1)."""
         pin_list = parse_gpio_pins(pins)
+        key = tuple(pin_list)
+        if pin_mode is not None:
+            eff_mode = _normalize_pin_mode(pin_mode, len(pin_list))
+            if source not in self._TRANSIENT_GPIO_SOURCES:
+                self._channel_modes[key] = eff_mode
+                for p in pin_list:
+                    self._pin_modes[p] = eff_mode
+        else:
+            eff_mode = self._channel_modes.get(key, "pwm")
+            if source not in self._TRANSIENT_GPIO_SOURCES:
+                for p in pin_list:
+                    self._pin_modes[p] = eff_mode
+
+        if brightness is not None:
+            eff_brightness = _normalize_brightness(brightness)
+        elif source == "relay_test_rainbow":
+            eff_brightness = 100
+        else:
+            eff_brightness = self._desired_channel_brightness.get(key, 100)
+
         norm_color = normalize_hex_color(color, default=DEFAULT_COLOR_HEX)
         norm_state = bool(state)
-        rgb = hex_to_rgb01(norm_color) if norm_state else (0.0, 0.0, 0.0)
-        for p, duty in zip(pin_list, rgb, strict=True):
+        self._channel_colors[key] = norm_color
+        self._channel_brightness[key] = eff_brightness
+
+        if eff_mode == "relay":
+            if norm_state and eff_brightness > 0:
+                r, g, b = hex_to_rgb01(norm_color)
+                bools = (r > 0.0, g > 0.0, b > 0.0)
+            else:
+                bools = (False, False, False)
+            for p, pin_on in zip(pin_list, bools, strict=True):
+                self.set_pin(p, pin_on, role=role, source=source)
+            log_fn = (
+                logger.debug
+                if source in ("relay_test_rainbow", "relay_test_ramp")
+                else logger.info
+            )
+            log_fn(
+                f"[GPIO] RGB-Relay BCM {pin_list} ({role}): {'ON' if norm_state else 'OFF'} "
+                f"(pins={bools}, color={norm_color}, mode={self.mode}, source={source})"
+            )
+            return
+
+        scale = eff_brightness / 100.0
+        rgb = (
+            hex_to_rgb01(norm_color)
+            if (norm_state and eff_brightness > 0)
+            else (0.0, 0.0, 0.0)
+        )
+        scaled_rgb = tuple(round(c * scale, 4) for c in rgb)
+        for p, duty in zip(pin_list, scaled_rgb, strict=True):
             self.set_pwm(p, duty, role=role, source=source)
-        self._channel_colors[tuple(pin_list)] = norm_color
-        log_fn = logger.debug if source == "relay_test_rainbow" else logger.info
+        log_fn = (
+            logger.debug
+            if source in ("relay_test_rainbow", "relay_test_ramp")
+            else logger.info
+        )
         log_fn(
             f"[GPIO] RGB BCM {pin_list} ({role}): {'ON' if norm_state else 'OFF'} "
-            f"(pwm=({rgb[0]:.2f},{rgb[1]:.2f},{rgb[2]:.2f}), color={norm_color}, "
+            f"(pwm=({scaled_rgb[0]:.2f},{scaled_rgb[1]:.2f},{scaled_rgb[2]:.2f}), "
+            f"color={norm_color}, brightness={eff_brightness}%, "
             f"mode={self.mode}, source={source})"
         )
+
+    def _apply_channel_pins(
+        self,
+        pin_list: list[int],
+        state: bool,
+        *,
+        color: str = DEFAULT_COLOR_HEX,
+        pin_mode: str,
+        brightness: int,
+        role: str,
+        source: str,
+    ) -> None:
+        """Применяет физическое состояние на 1-пиновый или 3-пиновый канал с учётом pin_mode и brightness."""
+        key = tuple(pin_list)
+        norm_state = bool(state)
+        eff_brightness = _normalize_brightness(brightness)
+        if len(pin_list) == 3:
+            if (
+                pin_mode == "pwm"
+                and eff_brightness == 100
+                and self._channel_modes.get(key, "pwm") == "pwm"
+            ):
+                self.set_rgb_pins(
+                    pin_list,
+                    norm_state,
+                    color=color,
+                    role=role,
+                    source=source,
+                )
+            else:
+                self.set_rgb_pins(
+                    pin_list,
+                    norm_state,
+                    color=color,
+                    role=role,
+                    source=source,
+                    pin_mode=pin_mode,
+                    brightness=eff_brightness,
+                )
+            return
+
+        p = pin_list[0]
+        self._channel_brightness[key] = eff_brightness
+        if pin_mode == "pwm":
+            duty = (
+                round(eff_brightness / 100.0, 4)
+                if (norm_state and eff_brightness > 0)
+                else 0.0
+            )
+            self.set_pwm(p, duty, role=role, source=source)
+            if source not in ("relay_test_rainbow", "relay_test_ramp"):
+                logger.info(
+                    f"[GPIO] PWM BCM {p} ({role}): {'ON' if duty > 0 else 'OFF'} "
+                    f"(duty={duty:.2f}, brightness={eff_brightness}%, mode={self.mode}, source={source})"
+                )
+        else:
+            discrete_state = norm_state and (eff_brightness > 0)
+            self.set_pin(p, discrete_state, role=role, source=source)
 
     def get_desired_channel_color(
         self, pins: int | list[int], default: str = DEFAULT_COLOR_HEX
@@ -684,38 +899,64 @@ class HardwareManager:
         state: bool,
         *,
         color: str | None = None,
+        pin_mode: str | None = None,
+        brightness: int | None = None,
         role: str = "gpio",
         apply_if_idle: bool = True,
         source: str = "manual",
     ) -> bool:
-        """Обновляет целевое состояние и (для RGB) цвет канала под _light_state_lock."""
+        """Обновляет целевое состояние, режим, яркость и (для RGB) цвет канала под _light_state_lock."""
         pin_list = parse_gpio_pins(pins)
+        key = tuple(pin_list)
         norm_state = bool(state)
         with self._light_state_lock:
+            default_mode = "pwm" if len(pin_list) == 3 else "relay"
+            if pin_mode is not None:
+                eff_mode = _normalize_pin_mode(pin_mode, len(pin_list))
+                self._channel_modes[key] = eff_mode
+                for p in pin_list:
+                    self._pin_modes[p] = eff_mode
+            else:
+                eff_mode = self._channel_modes.get(
+                    key,
+                    self._pin_modes.get(pin_list[0], default_mode)
+                    if len(pin_list) == 1
+                    else default_mode,
+                )
+                self._channel_modes.setdefault(key, eff_mode)
+                for p in pin_list:
+                    self._pin_modes[p] = eff_mode
+
+            if brightness is not None:
+                eff_brightness = _normalize_brightness(brightness)
+                self._desired_channel_brightness[key] = eff_brightness
+            else:
+                eff_brightness = self._desired_channel_brightness.setdefault(key, 100)
+
             for p in pin_list:
                 if role != "gpio":
                     self._pin_roles[p] = role
                 self._desired_pin_states[p] = norm_state
+
             target_color = DEFAULT_COLOR_HEX
             if len(pin_list) == 3:
-                key = tuple(pin_list)
                 if color is not None:
                     self._desired_channel_colors[key] = normalize_hex_color(
                         color, default=DEFAULT_COLOR_HEX
                     )
                 target_color = self._desired_channel_colors.get(key, DEFAULT_COLOR_HEX)
+
             is_idle = all(self._capturing_pins.get(p, 0) == 0 for p in pin_list)
             if apply_if_idle and is_idle:
-                if len(pin_list) == 3:
-                    self.set_rgb_pins(
-                        pin_list,
-                        norm_state,
-                        color=target_color,
-                        role=role,
-                        source=source,
-                    )
-                else:
-                    self.set_pin(pin_list[0], norm_state, role=role, source=source)
+                self._apply_channel_pins(
+                    pin_list,
+                    norm_state,
+                    color=target_color,
+                    pin_mode=eff_mode,
+                    brightness=eff_brightness,
+                    role=role,
+                    source=source,
+                )
                 return True
             return False
 
@@ -752,8 +993,19 @@ class HardwareManager:
             if role != "gpio":
                 self._pin_roles[pin] = role
             self._desired_pin_states[pin] = norm_state
+            eff_mode = self._channel_modes.setdefault(
+                (pin,), self._pin_modes.setdefault(pin, "relay")
+            )
+            eff_brightness = self._desired_channel_brightness.setdefault((pin,), 100)
             if apply_if_idle and self._capturing_pins.get(pin, 0) == 0:
-                self.set_pin(pin, norm_state, role=role, source=source)
+                self._apply_channel_pins(
+                    [pin],
+                    norm_state,
+                    pin_mode=eff_mode,
+                    brightness=eff_brightness,
+                    role=role,
+                    source=source,
+                )
                 return True
             return False
 
@@ -764,7 +1016,12 @@ class HardwareManager:
         role: str,
         default_state: bool,
         color: str | None,
+        pin_mode: str | None = None,
+        brightness: int | None = None,
     ) -> None:
+        key = tuple(pins)
+        default_mode = _normalize_pin_mode(pin_mode, len(pins))
+        self._channel_modes.setdefault(key, default_mode)
         for p in pins:
             if p not in self._desired_pin_states:
                 if p in self._pin_states:
@@ -772,8 +1029,14 @@ class HardwareManager:
                 else:
                     self._desired_pin_states[p] = default_state
             self._pin_roles.setdefault(p, role)
+            self._pin_modes.setdefault(p, self._channel_modes[key])
+        if brightness is not None:
+            self._desired_channel_brightness.setdefault(
+                key, _normalize_brightness(brightness)
+            )
+        else:
+            self._desired_channel_brightness.setdefault(key, 100)
         if len(pins) == 3:
-            key = tuple(pins)
             if color is not None:
                 self._desired_channel_colors.setdefault(
                     key, normalize_hex_color(color, default=DEFAULT_COLOR_HEX)
@@ -790,29 +1053,50 @@ class HardwareManager:
         *,
         light_color: str | None = None,
         flash_color: str | None = None,
+        light_pin_mode: str | None = None,
+        flash_pin_mode: str | None = None,
+        light_brightness: int | None = None,
+        flash_brightness: int | None = None,
     ) -> None:
         """Фиксирует начало захвата кадра для пинов света и вспышки (1 или 3 RGB пина)."""
         l_pins = parse_gpio_pins(light_pin)
         f_pins = parse_gpio_pins(flash_pin)
         with self._light_state_lock:
             self._init_desired_channel_on_capture(
-                l_pins, role="light", default_state=True, color=light_color
+                l_pins,
+                role="light",
+                default_state=True,
+                color=light_color,
+                pin_mode=light_pin_mode,
+                brightness=light_brightness,
             )
             for p in l_pins:
                 self._capturing_pins[p] = self._capturing_pins.get(p, 0) + 1
 
             if set(f_pins) != set(l_pins):
                 self._init_desired_channel_on_capture(
-                    f_pins, role="flash", default_state=False, color=flash_color
+                    f_pins,
+                    role="flash",
+                    default_state=False,
+                    color=flash_color,
+                    pin_mode=flash_pin_mode,
+                    brightness=flash_brightness,
                 )
                 for p in f_pins:
                     if p not in l_pins:
                         self._capturing_pins[p] = self._capturing_pins.get(p, 0) + 1
 
     def end_capture_pins(
-        self, light_pin: int | list[int], flash_pin: int | list[int]
+        self,
+        light_pin: int | list[int],
+        flash_pin: int | list[int],
+        *,
+        light_pin_mode: str | None = None,
+        flash_pin_mode: str | None = None,
+        light_brightness: int | None = None,
+        flash_brightness: int | None = None,
     ) -> dict[int, bool]:
-        """Снимает отметку захвата и возвращает пины в актуальное целевое состояние и HEX-цвет."""
+        """Снимает отметку захвата и возвращает пины в актуальное целевое состояние, режим, яркость и HEX-цвет."""
         l_pins = parse_gpio_pins(light_pin)
         f_pins = parse_gpio_pins(flash_pin)
         applied: dict[int, bool] = {}
@@ -825,25 +1109,26 @@ class HardwareManager:
                     self._capturing_pins[p] = cnt
 
             if all(self._capturing_pins.get(p, 0) == 0 for p in l_pins):
+                l_key = tuple(l_pins)
                 target_l_state = bool(self._desired_pin_states.get(l_pins[0], True))
-                if len(l_pins) == 3:
-                    target_l_color = self._desired_channel_colors.get(
-                        tuple(l_pins), DEFAULT_COLOR_HEX
-                    )
-                    self.set_rgb_pins(
-                        l_pins,
-                        target_l_state,
-                        color=target_l_color,
-                        role="light",
-                        source="capture_restore",
-                    )
-                else:
-                    self.set_pin(
-                        l_pins[0],
-                        target_l_state,
-                        role=self._pin_roles.get(l_pins[0], "light"),
-                        source="capture_restore",
-                    )
+                target_l_mode = self._channel_modes.get(
+                    l_key, _normalize_pin_mode(light_pin_mode, len(l_pins))
+                )
+                target_l_brightness = self._desired_channel_brightness.get(
+                    l_key, _normalize_brightness(light_brightness)
+                )
+                target_l_color = self._desired_channel_colors.get(
+                    l_key, DEFAULT_COLOR_HEX
+                )
+                self._apply_channel_pins(
+                    l_pins,
+                    target_l_state,
+                    color=target_l_color,
+                    pin_mode=target_l_mode,
+                    brightness=target_l_brightness,
+                    role=self._pin_roles.get(l_pins[0], "light"),
+                    source="capture_restore",
+                )
                 for p in l_pins:
                     applied[p] = target_l_state
 
@@ -858,27 +1143,28 @@ class HardwareManager:
                         self._capturing_pins[p] = cnt
 
                 if all(self._capturing_pins.get(p, 0) == 0 for p in f_pins):
+                    f_key = tuple(f_pins)
                     target_f_state = bool(
                         self._desired_pin_states.get(f_pins[0], False)
                     )
-                    if len(f_pins) == 3:
-                        target_f_color = self._desired_channel_colors.get(
-                            tuple(f_pins), DEFAULT_COLOR_HEX
-                        )
-                        self.set_rgb_pins(
-                            f_pins,
-                            target_f_state,
-                            color=target_f_color,
-                            role="flash",
-                            source="capture_restore",
-                        )
-                    else:
-                        self.set_pin(
-                            f_pins[0],
-                            target_f_state,
-                            role=self._pin_roles.get(f_pins[0], "flash"),
-                            source="capture_restore",
-                        )
+                    target_f_mode = self._channel_modes.get(
+                        f_key, _normalize_pin_mode(flash_pin_mode, len(f_pins))
+                    )
+                    target_f_brightness = self._desired_channel_brightness.get(
+                        f_key, _normalize_brightness(flash_brightness)
+                    )
+                    target_f_color = self._desired_channel_colors.get(
+                        f_key, DEFAULT_COLOR_HEX
+                    )
+                    self._apply_channel_pins(
+                        f_pins,
+                        target_f_state,
+                        color=target_f_color,
+                        pin_mode=target_f_mode,
+                        brightness=target_f_brightness,
+                        role=self._pin_roles.get(f_pins[0], "flash"),
+                        source="capture_restore",
+                    )
                     for p in f_pins:
                         applied[p] = target_f_state
         return applied
@@ -889,30 +1175,43 @@ class HardwareManager:
         state: bool,
         source: str = "manual",
         color: str | None = None,
+        pin_mode: str | None = None,
+        brightness: int | None = None,
     ) -> None:
         """Управляет основным светом (1 пин или 3 пина RGB)."""
         pins = parse_gpio_pins(pin)
-        if source in (
-            "capture_warmup",
-            "capture_restore",
-            "relay_test",
-            "relay_test_rainbow",
-        ):
-            if len(pins) == 3:
-                self.set_rgb_pins(
+        if source in self._TRANSIENT_GPIO_SOURCES:
+            with self._light_state_lock:
+                key = tuple(pins)
+                default_mode = (
+                    self._pin_modes.get(pins[0], "relay") if len(pins) == 1 else "pwm"
+                )
+                eff_mode = (
+                    _normalize_pin_mode(pin_mode, len(pins))
+                    if pin_mode is not None
+                    else self._channel_modes.get(key, default_mode)
+                )
+                eff_brightness = (
+                    _normalize_brightness(brightness)
+                    if brightness is not None
+                    else self._desired_channel_brightness.get(key, 100)
+                )
+                self._apply_channel_pins(
                     pins,
-                    state,
+                    bool(state),
                     color=color or DEFAULT_COLOR_HEX,
+                    pin_mode=eff_mode,
+                    brightness=eff_brightness,
                     role="light",
                     source=source,
                 )
-            else:
-                self.set_pin(pins[0], state, role="light", source=source)
         else:
             self.set_desired_channel_state(
                 pins,
                 state,
                 color=color,
+                pin_mode=pin_mode,
+                brightness=brightness,
                 role="light",
                 apply_if_idle=True,
                 source=source,
@@ -924,30 +1223,43 @@ class HardwareManager:
         state: bool,
         source: str = "manual",
         color: str | None = None,
+        pin_mode: str | None = None,
+        brightness: int | None = None,
     ) -> None:
         """Управляет вспышкой (1 пин или 3 пина RGB)."""
         pins = parse_gpio_pins(pin)
-        if source in (
-            "capture_warmup",
-            "capture_restore",
-            "relay_test",
-            "relay_test_rainbow",
-        ):
-            if len(pins) == 3:
-                self.set_rgb_pins(
+        if source in self._TRANSIENT_GPIO_SOURCES:
+            with self._light_state_lock:
+                key = tuple(pins)
+                default_mode = (
+                    self._pin_modes.get(pins[0], "relay") if len(pins) == 1 else "pwm"
+                )
+                eff_mode = (
+                    _normalize_pin_mode(pin_mode, len(pins))
+                    if pin_mode is not None
+                    else self._channel_modes.get(key, default_mode)
+                )
+                eff_brightness = (
+                    _normalize_brightness(brightness)
+                    if brightness is not None
+                    else self._desired_channel_brightness.get(key, 100)
+                )
+                self._apply_channel_pins(
                     pins,
-                    state,
+                    bool(state),
                     color=color or DEFAULT_COLOR_HEX,
+                    pin_mode=eff_mode,
+                    brightness=eff_brightness,
                     role="flash",
                     source=source,
                 )
-            else:
-                self.set_pin(pins[0], state, role="flash", source=source)
         else:
             self.set_desired_channel_state(
                 pins,
                 state,
                 color=color,
+                pin_mode=pin_mode,
+                brightness=brightness,
                 role="flash",
                 apply_if_idle=True,
                 source=source,
@@ -961,30 +1273,96 @@ class HardwareManager:
         rgb_channels: list[list[int]] | None = None,
         initial_colors: dict[tuple[int, ...], str] | None = None,
         rainbow_steps: int = 36,
+        channel_modes: dict[tuple[int, ...], str] | None = None,
+        channels: list[dict[str, Any]] | None = None,
+        ramp_steps: int = 20,
+        initial_brightness: dict[tuple[int, ...], int] | None = None,
     ) -> dict[int, bool]:
-        """Кратковременный тест реле с плавным прогоном спектра радуги для RGB-лент."""
-        norm_rgb_channels = [
+        """Тест реле/ШИМ-каналов: дискретный тест, плавный ramp (PWM) и радуга/цикл RGB."""
+        all_pins: list[int] = [int(p) for p in pins]
+        norm_rgb_channels: list[list[int]] = [
             parse_gpio_pins(ch) for ch in (rgb_channels or []) if len(ch) == 3
         ]
+        resolved_modes: dict[tuple[int, ...], str] = {}
+        if channel_modes:
+            for k, v in channel_modes.items():
+                if isinstance(k, int):
+                    resolved_modes[(int(k),)] = _normalize_pin_mode(v, 1)
+                elif isinstance(k, (tuple, list)) and k:
+                    key = tuple(int(p) for p in k)
+                    resolved_modes[key] = _normalize_pin_mode(v, len(key))
+
+        resolved_colors: dict[tuple[int, ...], str] = {}
+        if initial_colors:
+            for k, v in initial_colors.items():
+                key = tuple(int(p) for p in k)
+                resolved_colors[key] = normalize_hex_color(v, default=DEFAULT_COLOR_HEX)
+
+        resolved_brightness: dict[tuple[int, ...], int] = {}
+        if initial_brightness:
+            for k, v in initial_brightness.items():
+                key = (int(k),) if isinstance(k, int) else tuple(int(p) for p in k)
+                resolved_brightness[key] = _normalize_brightness(v)
+
+        merged_initial_states: dict[int, bool] = dict(initial_states or {})
+        channel_roles: dict[int, str] = {}
+
+        for ch in channels or []:
+            if not isinstance(ch, dict):
+                continue
+            raw_ch_pins = ch.get("pins")
+            if not isinstance(raw_ch_pins, list) or not raw_ch_pins:
+                continue
+            ch_pins = parse_gpio_pins(raw_ch_pins)
+            key = tuple(ch_pins)
+            all_pins.extend(ch_pins)
+            if len(ch_pins) == 3 and ch_pins not in norm_rgb_channels:
+                norm_rgb_channels.append(ch_pins)
+            if ch.get("pin_mode") is not None:
+                resolved_modes.setdefault(
+                    key, _normalize_pin_mode(ch.get("pin_mode"), len(ch_pins))
+                )
+            if ch.get("color") is not None and len(ch_pins) == 3:
+                resolved_colors.setdefault(
+                    key, normalize_hex_color(ch.get("color"), default=DEFAULT_COLOR_HEX)
+                )
+            if ch.get("brightness") is not None:
+                resolved_brightness.setdefault(
+                    key, _normalize_brightness(ch.get("brightness"))
+                )
+            if ch.get("state") is not None:
+                for p in ch_pins:
+                    merged_initial_states.setdefault(p, bool(ch["state"]))
+            if ch.get("role"):
+                for p in ch_pins:
+                    channel_roles.setdefault(p, str(ch["role"]))
+
+        all_pins = list(dict.fromkeys(all_pins))
         rgb_pin_set = {p for ch in norm_rgb_channels for p in ch}
-        single_pins = [p for p in pins if p not in rgb_pin_set]
+        single_pins = [p for p in all_pins if p not in rgb_pin_set]
+
         logger.info(
-            f"[RELAY_TEST] Включение пинов {pins} (RGB={norm_rgb_channels}) на {duration} с"
+            f"[RELAY_TEST] Включение пинов {all_pins} (RGB={norm_rgb_channels}) на {duration} с"
         )
         prev_states: dict[int, bool] = {}
         roles_before: dict[int, str] = {}
         prev_colors: dict[tuple[int, ...], str] = {}
+        prev_modes: dict[tuple[int, ...], str] = {}
+        prev_brightness: dict[tuple[int, ...], int] = {}
+
         with self._light_state_lock:
-            for pin in pins:
-                roles_before[pin] = self._pin_roles.get(pin, "gpio")
+            for pin in all_pins:
+                roles_before[pin] = self._pin_roles.get(
+                    pin, channel_roles.get(pin, "gpio")
+                )
                 if pin in self._desired_pin_states:
                     prev_states[pin] = bool(self._desired_pin_states[pin])
                 elif pin in self._pin_states:
                     prev_states[pin] = bool(self._pin_states[pin])
                 elif self._gpio_backend.has_pin(pin):
                     prev_states[pin] = self.get_pin_state(pin)
-                elif initial_states is not None and pin in initial_states:
-                    prev_states[pin] = bool(initial_states[pin])
+                elif pin in merged_initial_states:
+                    prev_states[pin] = bool(merged_initial_states[pin])
                 else:
                     prev_states[pin] = False
 
@@ -994,35 +1372,144 @@ class HardwareManager:
                     prev_colors[key] = self._desired_channel_colors[key]
                 elif key in self._channel_colors:
                     prev_colors[key] = self._channel_colors[key]
-                elif initial_colors and key in initial_colors:
-                    prev_colors[key] = normalize_hex_color(
-                        initial_colors[key], default=DEFAULT_COLOR_HEX
-                    )
+                elif key in resolved_colors:
+                    prev_colors[key] = resolved_colors[key]
                 else:
                     prev_colors[key] = DEFAULT_COLOR_HEX
 
+                if key in resolved_modes:
+                    prev_modes[key] = resolved_modes[key]
+                elif key in self._channel_modes:
+                    prev_modes[key] = self._channel_modes[key]
+                else:
+                    prev_modes[key] = "pwm"
+
+                if key in self._desired_channel_brightness:
+                    prev_brightness[key] = self._desired_channel_brightness[key]
+                elif key in self._channel_brightness:
+                    prev_brightness[key] = self._channel_brightness[key]
+                elif key in resolved_brightness:
+                    prev_brightness[key] = resolved_brightness[key]
+                else:
+                    prev_brightness[key] = 100
+
+            for pin in single_pins:
+                key = (pin,)
+                if key in resolved_modes:
+                    prev_modes[key] = resolved_modes[key]
+                elif key in self._channel_modes:
+                    prev_modes[key] = self._channel_modes[key]
+                elif pin in self._pin_modes:
+                    prev_modes[key] = self._pin_modes[pin]
+                else:
+                    prev_modes[key] = "relay"
+
+                if key in self._desired_channel_brightness:
+                    prev_brightness[key] = self._desired_channel_brightness[key]
+                elif key in self._channel_brightness:
+                    prev_brightness[key] = self._channel_brightness[key]
+                elif key in resolved_brightness:
+                    prev_brightness[key] = resolved_brightness[key]
+                else:
+                    prev_brightness[key] = 100
+
+        single_relay_pins = [p for p in single_pins if prev_modes[(p,)] == "relay"]
+        single_pwm_pins = [p for p in single_pins if prev_modes[(p,)] == "pwm"]
+        rgb_pwm_channels = [
+            ch for ch in norm_rgb_channels if prev_modes[tuple(ch)] == "pwm"
+        ]
+        rgb_relay_channels = [
+            ch for ch in norm_rgb_channels if prev_modes[tuple(ch)] == "relay"
+        ]
+
         restored_states: dict[int, bool] = {}
         try:
-            for pin in single_pins:
+            for pin in single_relay_pins:
                 self.set_pin(pin, True, role=roles_before[pin], source="relay_test")
 
-            if norm_rgb_channels:
-                steps_colors = rainbow_hex_steps(rainbow_steps)
+            has_animated = bool(
+                single_pwm_pins or rgb_pwm_channels or rgb_relay_channels
+            )
+            if has_animated:
+                n_ramp = max(1, int(ramp_steps))
+                pwm_ramp_values = [i / n_ramp for i in range(n_ramp + 1)] + [
+                    i / n_ramp for i in range(n_ramp - 1, -1, -1)
+                ]
+                rainbow_colors = (
+                    rainbow_hex_steps(rainbow_steps) if rgb_pwm_channels else []
+                )
+                relay_cycle = (
+                    [_coerce_rgb_bool_step(s) for s in _relay_rgb_cycle_steps()]
+                    if rgb_relay_channels
+                    else []
+                )
+                total_ticks = max(
+                    len(pwm_ramp_values) if single_pwm_pins else 0,
+                    len(rainbow_colors) if rgb_pwm_channels else 0,
+                    len(relay_cycle) if rgb_relay_channels else 0,
+                )
                 step_delay = (
-                    float(duration) / len(steps_colors)
-                    if duration > 0 and steps_colors
+                    float(duration) / total_ticks
+                    if duration > 0 and total_ticks > 0
                     else 0.0
                 )
-                for hex_color in steps_colors:
-                    for ch in norm_rgb_channels:
-                        ch_role = roles_before.get(ch[0], "light")
-                        self.set_rgb_pins(
-                            ch,
-                            True,
-                            color=hex_color,
-                            role=ch_role,
-                            source="relay_test_rainbow",
+                last_ramp_idx = -1
+                last_rainbow_idx = -1
+                last_relay_idx = -1
+
+                for tick_idx in range(total_ticks):
+                    if single_pwm_pins:
+                        r_idx = min(
+                            len(pwm_ramp_values) - 1,
+                            (tick_idx * len(pwm_ramp_values)) // total_ticks,
                         )
+                        if r_idx != last_ramp_idx:
+                            last_ramp_idx = r_idx
+                            duty = pwm_ramp_values[r_idx]
+                            for pin in single_pwm_pins:
+                                self.set_pwm(
+                                    pin,
+                                    duty,
+                                    role=roles_before[pin],
+                                    source="relay_test_ramp",
+                                )
+
+                    if rgb_pwm_channels and rainbow_colors:
+                        rb_idx = min(
+                            len(rainbow_colors) - 1,
+                            (tick_idx * len(rainbow_colors)) // total_ticks,
+                        )
+                        if rb_idx != last_rainbow_idx:
+                            last_rainbow_idx = rb_idx
+                            hex_color = rainbow_colors[rb_idx]
+                            for ch in rgb_pwm_channels:
+                                ch_role = roles_before.get(ch[0], "light")
+                                self.set_rgb_pins(
+                                    ch,
+                                    True,
+                                    color=hex_color,
+                                    role=ch_role,
+                                    source="relay_test_rainbow",
+                                )
+
+                    if rgb_relay_channels and relay_cycle:
+                        rc_idx = min(
+                            len(relay_cycle) - 1,
+                            (tick_idx * len(relay_cycle)) // total_ticks,
+                        )
+                        if rc_idx != last_relay_idx:
+                            last_relay_idx = rc_idx
+                            step_bools = relay_cycle[rc_idx]
+                            for ch in rgb_relay_channels:
+                                ch_role = roles_before.get(ch[0], "light")
+                                for p, b_val in zip(ch, step_bools, strict=True):
+                                    self.set_pin(
+                                        p,
+                                        b_val,
+                                        role=ch_role,
+                                        source="relay_test_cycle",
+                                    )
+
                     if step_delay > 0:
                         time.sleep(step_delay)
             elif duration > 0:
@@ -1038,33 +1525,48 @@ class HardwareManager:
                     target_color = self._desired_channel_colors.get(
                         key, prev_colors.get(key, DEFAULT_COLOR_HEX)
                     )
+                    target_mode = self._channel_modes.get(key, prev_modes[key])
+                    target_brightness = self._desired_channel_brightness.get(
+                        key, prev_brightness[key]
+                    )
                     for p in ch:
                         restored_states[p] = target_state
                     if all(self._capturing_pins.get(p, 0) == 0 for p in ch):
                         ch_role = roles_before.get(ch[0], "light")
-                        self.set_rgb_pins(
+                        self._apply_channel_pins(
                             ch,
                             target_state,
                             color=target_color,
+                            pin_mode=target_mode,
+                            brightness=target_brightness,
                             role=ch_role,
                             source="relay_test",
                         )
 
                 for pin in single_pins:
+                    key = (pin,)
                     fallback_state = prev_states[pin]
                     target_state = bool(
                         self._desired_pin_states.get(pin, fallback_state)
                     )
+                    target_mode = self._channel_modes.get(
+                        key, self._pin_modes.get(pin, prev_modes[key])
+                    )
+                    target_brightness = self._desired_channel_brightness.get(
+                        key, prev_brightness[key]
+                    )
                     restored_states[pin] = target_state
                     if self._capturing_pins.get(pin, 0) == 0:
-                        self.set_pin(
-                            pin,
+                        self._apply_channel_pins(
+                            [pin],
                             target_state,
+                            pin_mode=target_mode,
+                            brightness=target_brightness,
                             role=roles_before[pin],
                             source="relay_test",
                         )
             logger.info(
-                f"[RELAY_TEST] Пины {pins} возвращены в целевое состояние: {restored_states}"
+                f"[RELAY_TEST] Пины {all_pins} возвращены в целевое состояние: {restored_states}"
             )
         return restored_states
 
@@ -1413,32 +1915,59 @@ class HardwareManager:
         frame_index: int | None = None,
         light_color: str | None = None,
         flash_color: str | None = None,
+        light_pin_mode: str | None = None,
+        flash_pin_mode: str | None = None,
+        light_brightness: int | None = None,
+        flash_brightness: int | None = None,
     ) -> bytes:
         """Последовательность съемки кадра со вспышкой/светом:
 
         - Если light_pin == flash_pin: свет не выключается при съемке.
         - Если пины разные:
           1. Выключение основного света (light=0).
-          2. Включение вспышки в нейтральный белый (#FFFFFF).
+          2. Включение вспышки в нейтральный белый (#FFFFFF) с учётом режима и яркости.
           3. Базовая пауза (0.5-1.0 с) плюс capture_delay_sec.
           4. Захват кадра с автоподбором и умным прогревом.
-          5. Гарантированный возврат в актуальное целевое состояние и HEX-цвет в finally.
+          5. Гарантированный возврат в актуальное целевое состояние, режим, яркость и HEX-цвет в finally.
         """
         l_pins = parse_gpio_pins(light_pin)
         f_pins = parse_gpio_pins(flash_pin)
         same_pins = set(l_pins) == set(f_pins)
         self.begin_capture_pins(
-            l_pins, f_pins, light_color=light_color, flash_color=flash_color
+            l_pins,
+            f_pins,
+            light_color=light_color,
+            flash_color=flash_color,
+            light_pin_mode=light_pin_mode,
+            flash_pin_mode=flash_pin_mode,
+            light_brightness=light_brightness,
+            flash_brightness=flash_brightness,
         )
         try:
             if not same_pins:
-                self.set_light(l_pins, False, source="capture_warmup")
+                self.set_light(
+                    l_pins,
+                    False,
+                    source="capture_warmup",
+                    pin_mode=light_pin_mode,
+                    brightness=light_brightness,
+                )
                 self.set_flash(
-                    f_pins, True, source="capture_warmup", color=DEFAULT_COLOR_HEX
+                    f_pins,
+                    True,
+                    source="capture_warmup",
+                    color=DEFAULT_COLOR_HEX,
+                    pin_mode=flash_pin_mode,
+                    brightness=flash_brightness,
                 )
             else:
                 self.set_light(
-                    l_pins, True, source="capture_warmup", color=DEFAULT_COLOR_HEX
+                    l_pins,
+                    True,
+                    source="capture_warmup",
+                    color=DEFAULT_COLOR_HEX,
+                    pin_mode=light_pin_mode,
+                    brightness=light_brightness,
                 )
 
             # В mock-режиме исключаем искусственные задержки стабилизации
@@ -1457,7 +1986,14 @@ class HardwareManager:
                 frame_index=frame_index,
             )
         finally:
-            self.end_capture_pins(l_pins, f_pins)
+            self.end_capture_pins(
+                l_pins,
+                f_pins,
+                light_pin_mode=light_pin_mode,
+                flash_pin_mode=flash_pin_mode,
+                light_brightness=light_brightness,
+                flash_brightness=flash_brightness,
+            )
 
     def cleanup(self) -> None:
         """Безопасный сброс и очистка используемых ресурсов GPIO и PWM."""
@@ -1497,6 +2033,10 @@ class HardwareManager:
         self._desired_pin_states.clear()
         self._desired_channel_colors.clear()
         self._channel_colors.clear()
+        self._pin_modes.clear()
+        self._channel_modes.clear()
+        self._desired_channel_brightness.clear()
+        self._channel_brightness.clear()
         self._capturing_pins.clear()
         self._pin_roles.clear()
         self._pin_active_since.clear()
