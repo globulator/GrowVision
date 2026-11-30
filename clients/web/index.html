@@ -1000,15 +1000,24 @@
                 <div class="unit-light-card-title-row">
                   <span id="unit-editor-light-swatch" class="unit-light-swatch hidden" title="Текущий цвет RGB"></span>
                   <span class="unit-light-card-title">Основной свет</span>
+                  <span id="unit-editor-light-mode-badge" class="pin-mode-badge">Реле</span>
                   <span id="unit-editor-light-hex" class="unit-light-hex hidden">#FFFFFF</span>
                 </div>
                 <span id="unit-editor-light-locked" class="unit-light-locked-hint hidden">Заблокировано</span>
                 <span id="unit-editor-light-rgb-hint" class="unit-light-rgb-hint hidden">Нажмите на плашку для выбора цвета</span>
               </div>
-              <label class="toggle-switch" aria-label="Основной свет установки">
-                <input type="checkbox" id="unit-editor-light-toggle">
-                <span class="toggle-slider"></span>
-              </label>
+              <div class="unit-light-card-actions">
+                <button type="button" id="unit-editor-light-test-btn" class="btn btn-secondary btn-compact unit-channel-test-btn" title="Тест канала основного света">Тест</button>
+                <label class="toggle-switch" aria-label="Основной свет установки">
+                  <input type="checkbox" id="unit-editor-light-toggle">
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+            <div id="unit-editor-light-brightness-row" class="unit-light-brightness-row hidden">
+              <label for="unit-editor-light-brightness" class="unit-light-brightness-label">Яркость</label>
+              <input type="range" id="unit-editor-light-brightness" class="unit-light-brightness-slider" min="0" max="100" step="1" value="100" aria-label="Яркость основного света">
+              <span id="unit-editor-light-brightness-val" class="unit-light-brightness-val">100%</span>
             </div>
           </div>
 
@@ -1018,15 +1027,24 @@
                 <div class="unit-light-card-title-row">
                   <span id="unit-editor-flash-swatch" class="unit-light-swatch hidden" title="Текущий цвет RGB"></span>
                   <span class="unit-light-card-title">Вспышка</span>
+                  <span id="unit-editor-flash-mode-badge" class="pin-mode-badge">Реле</span>
                   <span id="unit-editor-flash-hex" class="unit-light-hex hidden">#FFFFFF</span>
                 </div>
                 <span id="unit-editor-flash-locked" class="unit-light-locked-hint hidden">Заблокировано</span>
                 <span id="unit-editor-flash-rgb-hint" class="unit-light-rgb-hint hidden">Нажмите на плашку для выбора цвета</span>
               </div>
-              <label class="toggle-switch" aria-label="Вспышка установки">
-                <input type="checkbox" id="unit-editor-flash-toggle">
-                <span class="toggle-slider"></span>
-              </label>
+              <div class="unit-light-card-actions">
+                <button type="button" id="unit-editor-flash-test-btn" class="btn btn-secondary btn-compact unit-channel-test-btn" title="Тест канала вспышки">Тест</button>
+                <label class="toggle-switch" aria-label="Вспышка установки">
+                  <input type="checkbox" id="unit-editor-flash-toggle">
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+            <div id="unit-editor-flash-brightness-row" class="unit-light-brightness-row hidden">
+              <label for="unit-editor-flash-brightness" class="unit-light-brightness-label">Яркость</label>
+              <input type="range" id="unit-editor-flash-brightness" class="unit-light-brightness-slider" min="0" max="100" step="1" value="100" aria-label="Яркость вспышки">
+              <span id="unit-editor-flash-brightness-val" class="unit-light-brightness-val">100%</span>
             </div>
           </div>
 
@@ -1140,12 +1158,24 @@
 
           <div class="form-group">
             <label for="unit-editor-light-pin">GPIO пин света</label>
-            <input type="text" id="unit-editor-light-pin" class="form-input" placeholder="17 или 17,27,22" required>
+            <div class="pin-input-row">
+              <input type="text" id="unit-editor-light-pin" class="form-input" placeholder="17 или 17,27,22" required>
+              <div id="unit-editor-light-pin-mode-group" class="pin-mode-toggle" role="group" aria-label="Режим выхода света">
+                <button type="button" class="pin-mode-btn active" data-pin-mode="relay" title="Реле (вкл/выкл)" aria-label="Реле (вкл/выкл)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></button>
+                <button type="button" class="pin-mode-btn" data-pin-mode="pwm" title="ШИМ (MOSFET, плавная яркость)" aria-label="ШИМ (MOSFET, плавная яркость)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 16 6 16 6 8 12 8 12 16 18 16 18 8 22 8"/></svg></button>
+              </div>
+            </div>
           </div>
 
           <div class="form-group">
             <label for="unit-editor-flash-pin">GPIO пин вспышки</label>
-            <input type="text" id="unit-editor-flash-pin" class="form-input" placeholder="27 или 12,13,19" required>
+            <div class="pin-input-row">
+              <input type="text" id="unit-editor-flash-pin" class="form-input" placeholder="27 или 12,13,19" required>
+              <div id="unit-editor-flash-pin-mode-group" class="pin-mode-toggle" role="group" aria-label="Режим выхода вспышки">
+                <button type="button" class="pin-mode-btn active" data-pin-mode="relay" title="Реле (вкл/выкл)" aria-label="Реле (вкл/выкл)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></button>
+                <button type="button" class="pin-mode-btn" data-pin-mode="pwm" title="ШИМ (MOSFET, плавная яркость)" aria-label="ШИМ (MOSFET, плавная яркость)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 16 6 16 6 8 12 8 12 16 18 16 18 8 22 8"/></svg></button>
+              </div>
+            </div>
           </div>
 
           <div class="form-group">

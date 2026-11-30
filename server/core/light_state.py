@@ -20,10 +20,14 @@ from shared.light_cycle import (
 )
 from shared.pins import (
     DEFAULT_COLOR_HEX,
+    PinMode,
+    clamp_brightness,
     format_gpio_pins,
     normalize_hex_color,
+    normalize_pin_mode,
     parse_pins_setting,
     serialize_pins_setting,
+    validate_brightness,
 )
 
 LightMode = Literal["on", "default", "off"]
@@ -63,6 +67,26 @@ def inst_light_color_key(inst_id: int) -> str:
 def inst_flash_color_key(inst_id: int) -> str:
     """Ключ SystemSetting для сохранённого HEX-цвета вспышки установки."""
     return f"inst_flash_color_{inst_id}"
+
+
+def inst_light_pin_mode_key(inst_id: int) -> str:
+    """Ключ SystemSetting для режима пинов основного света установки ('relay' | 'pwm')."""
+    return f"inst_light_pin_mode_{inst_id}"
+
+
+def inst_flash_pin_mode_key(inst_id: int) -> str:
+    """Ключ SystemSetting для режима пинов вспышки установки ('relay' | 'pwm')."""
+    return f"inst_flash_pin_mode_{inst_id}"
+
+
+def inst_light_brightness_key(inst_id: int) -> str:
+    """Ключ SystemSetting для яркости основного света установки (0..100)."""
+    return f"inst_light_brightness_{inst_id}"
+
+
+def inst_flash_brightness_key(inst_id: int) -> str:
+    """Ключ SystemSetting для яркости вспышки установки (0..100)."""
+    return f"inst_flash_brightness_{inst_id}"
 
 
 def inst_day_night_enabled_key(inst_id: int) -> str:
@@ -143,6 +167,10 @@ def load_light_settings_cache(
                 inst_flash_pins_key(inst_id),
                 inst_light_color_key(inst_id),
                 inst_flash_color_key(inst_id),
+                inst_light_pin_mode_key(inst_id),
+                inst_flash_pin_mode_key(inst_id),
+                inst_light_brightness_key(inst_id),
+                inst_flash_brightness_key(inst_id),
                 inst_day_night_enabled_key(inst_id),
                 inst_day_start_key(inst_id),
                 inst_day_end_key(inst_id),
@@ -395,8 +423,87 @@ def set_installation_channel_color(
     return norm
 
 
+def get_installation_channel_pin_mode(
+    db: Session,
+    inst_id: int,
+    *,
+    is_flash: bool = False,
+    pins_count: int = 1,
+    settings_cache: dict[str, str] | None = None,
+) -> PinMode:
+    """Возвращает режим пинов канала ('relay' или 'pwm') с фолбэком по числу пинов."""
+    key = (
+        inst_flash_pin_mode_key(inst_id)
+        if is_flash
+        else inst_light_pin_mode_key(inst_id)
+    )
+    raw = _get_setting_value(db, key, settings_cache=settings_cache)
+    if raw is not None:
+        try:
+            return normalize_pin_mode(raw, pins_count=pins_count)
+        except ValueError:
+            pass
+    return normalize_pin_mode(None, pins_count=pins_count)
+
+
+def set_installation_channel_pin_mode(
+    db: Session,
+    inst_id: int,
+    pin_mode: str | None,
+    *,
+    is_flash: bool = False,
+    pins_count: int = 1,
+    now: datetime | None = None,
+) -> PinMode:
+    """Нормализует и сохраняет режим пинов канала ('relay' или 'pwm') в SystemSetting."""
+    norm = normalize_pin_mode(pin_mode, pins_count=pins_count)
+    key = (
+        inst_flash_pin_mode_key(inst_id)
+        if is_flash
+        else inst_light_pin_mode_key(inst_id)
+    )
+    upsert_system_setting(db, key, norm, now=now)
+    return norm
+
+
+def get_installation_channel_brightness(
+    db: Session,
+    inst_id: int,
+    *,
+    is_flash: bool = False,
+    settings_cache: dict[str, str] | None = None,
+) -> int:
+    """Возвращает сохранённую яркость канала (0..100, по умолчанию 100)."""
+    key = (
+        inst_flash_brightness_key(inst_id)
+        if is_flash
+        else inst_light_brightness_key(inst_id)
+    )
+    raw = _get_setting_value(db, key, settings_cache=settings_cache)
+    return clamp_brightness(raw, default=100)
+
+
+def set_installation_channel_brightness(
+    db: Session,
+    inst_id: int,
+    brightness: int,
+    *,
+    is_flash: bool = False,
+    now: datetime | None = None,
+) -> int:
+    """Валидирует и сохраняет яркость канала (0..100) в SystemSetting."""
+    val = validate_brightness(brightness)
+    key = (
+        inst_flash_brightness_key(inst_id)
+        if is_flash
+        else inst_light_brightness_key(inst_id)
+    )
+    upsert_system_setting(db, key, str(val), now=now)
+    return val
+
+
 def delete_installation_light_settings(db: Session, inst_id: int) -> None:
-    """Удаляет настройки света/пинов/цвета/цикла установки при её удалении."""
+    """Удаляет настройки света/пинов/цвета/режимов/яркости/цикла установки при её удалении."""
     keys = [
         inst_light_state_key(inst_id),
         inst_flash_state_key(inst_id),
@@ -404,6 +511,10 @@ def delete_installation_light_settings(db: Session, inst_id: int) -> None:
         inst_flash_pins_key(inst_id),
         inst_light_color_key(inst_id),
         inst_flash_color_key(inst_id),
+        inst_light_pin_mode_key(inst_id),
+        inst_flash_pin_mode_key(inst_id),
+        inst_light_brightness_key(inst_id),
+        inst_flash_brightness_key(inst_id),
         inst_day_night_enabled_key(inst_id),
         inst_day_start_key(inst_id),
         inst_day_end_key(inst_id),
@@ -530,6 +641,26 @@ def get_installation_light_snapshot(
     flash_color = get_installation_channel_color(
         db, inst.id, is_flash=True, settings_cache=cache
     )
+    light_pin_mode = get_installation_channel_pin_mode(
+        db,
+        inst.id,
+        is_flash=False,
+        pins_count=len(light_pins),
+        settings_cache=cache,
+    )
+    flash_pin_mode = get_installation_channel_pin_mode(
+        db,
+        inst.id,
+        is_flash=True,
+        pins_count=len(flash_pins),
+        settings_cache=cache,
+    )
+    light_brightness = get_installation_channel_brightness(
+        db, inst.id, is_flash=False, settings_cache=cache
+    )
+    flash_brightness = get_installation_channel_brightness(
+        db, inst.id, is_flash=True, settings_cache=cache
+    )
 
     return {
         "individual_light_state": ind_light,
@@ -557,6 +688,10 @@ def get_installation_light_snapshot(
         "flash_is_rgb": len(flash_pins) == 3,
         "light_color": light_color,
         "flash_color": flash_color,
+        "light_pin_mode": light_pin_mode,
+        "flash_pin_mode": flash_pin_mode,
+        "light_brightness": light_brightness,
+        "flash_brightness": flash_brightness,
     }
 
 
@@ -652,6 +787,10 @@ def build_light_main_command_payload(
             "flash_pins": snap["flash_pins"],
             "light_color": snap["light_color"],
             "flash_color": snap["flash_color"],
+            "light_pin_mode": snap["light_pin_mode"],
+            "flash_pin_mode": snap["flash_pin_mode"],
+            "light_brightness": snap["light_brightness"],
+            "flash_brightness": snap["flash_brightness"],
             "light_state": snap["light_state"],
             "flash_state": snap["flash_state"],
         }
@@ -675,6 +814,8 @@ def build_single_installation_light_payload(
     mode: LightMode | None = None,
     pins: list[int] | None = None,
     color: str | None = None,
+    pin_mode: PinMode | None = None,
+    brightness: int | None = None,
 ) -> dict[str, Any]:
     """Формирует payload команды LIGHT_MAIN/LIGHT_FLASH для одной установки."""
     resolved_state = (
@@ -696,12 +837,24 @@ def build_single_installation_light_payload(
     resolved_color = (
         snap["light_color"] if color is None and snap is not None else color
     )
+    resolved_pin_mode = (
+        snap["light_pin_mode"]
+        if pin_mode is None and snap is not None
+        else normalize_pin_mode(pin_mode, pins_count=len(resolved_pins))
+    )
+    resolved_brightness = (
+        snap["light_brightness"]
+        if brightness is None and snap is not None
+        else clamp_brightness(brightness, default=100)
+    )
     return {
         "state": resolved_state,
         "individual_state": resolved_ind,
         "mode": resolved_mode,
         "pins": resolved_pins,
         "color": resolved_color,
+        "pin_mode": resolved_pin_mode,
+        "brightness": resolved_brightness,
         "pin_states": {str(p): resolved_state for p in resolved_pins},
     }
 

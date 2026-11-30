@@ -2586,29 +2586,145 @@ button {
 .light-control-installations {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
 .light-inst-chip {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.48);
+  border: 1px solid var(--panel-border);
+  font-size: 0.82rem;
+}
+
+.light-inst-header {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: rgba(30, 41, 59, 0.45);
-  border: 1px solid var(--panel-border);
-  font-size: 0.8rem;
+  gap: 8px;
 }
 
 .light-inst-name {
   font-weight: 600;
+  font-size: 0.9rem;
   color: var(--text-main);
 }
 
 .light-inst-pins {
   color: var(--text-muted);
+  font-size: 0.76rem;
+}
+
+.light-inst-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.light-inst-channel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.light-inst-channel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.light-inst-channel-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.light-inst-channel-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.light-inst-channel-title {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.light-inst-channel-meta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.light-inst-channel-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.light-channel-test-btn,
+.unit-channel-test-btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.light-inst-brightness-row,
+.unit-light-brightness-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.light-inst-brightness-row.hidden,
+.unit-light-brightness-row.hidden {
+  display: none;
+}
+
+.light-inst-brightness-label,
+.unit-light-brightness-label {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.light-inst-brightness-slider,
+.unit-light-brightness-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: #10b981;
+  cursor: pointer;
+}
+
+.light-inst-brightness-slider:disabled,
+.unit-light-brightness-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.light-inst-brightness-val,
+.unit-light-brightness-val {
+  min-width: 38px;
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-main);
 }
 
 /* Нижняя панель графика роста (экспорт CSV) */
@@ -2851,13 +2967,95 @@ button {
 
 .unit-light-card {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid var(--panel-border);
   min-width: 0;
   transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.unit-light-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Переключатель режима пина (Реле / ШИМ) и бейдж режима */
+.pin-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pin-input-row .form-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pin-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(0, 0, 0, 0.4);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--panel-border);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pin-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.pin-mode-btn:hover:not(:disabled):not(.active) {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.pin-mode-btn.active {
+  background: #10b981;
+  border-color: #10b981;
+  color: #042f2e;
+}
+
+.pin-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pin-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  flex-shrink: 0;
+}
+
+.pin-mode-badge.is-pwm {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.35);
 }
 
 .unit-light-card.is-rgb {

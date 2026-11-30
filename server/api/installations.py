@@ -33,7 +33,9 @@ from server.core.light_state import (
     get_installation_light_snapshot,
     load_light_settings_cache,
     set_individual_light_state,
+    set_installation_channel_brightness,
     set_installation_channel_color,
+    set_installation_channel_pin_mode,
     set_installation_channel_pins,
     set_installation_day_night_settings,
     sync_app_state_pins,
@@ -45,9 +47,12 @@ from server.db.models import Capture, EdgeCommand, Installation, SystemSetting, 
 from shared.light_cycle import normalize_hhmm, validate_day_night_window
 from shared.pins import (
     DEFAULT_COLOR_HEX,
+    PinMode,
     format_gpio_pins,
     normalize_hex_color,
+    normalize_pin_mode,
     parse_gpio_pins,
+    validate_brightness,
     validate_light_flash_disjoint,
 )
 from shared.schedule import compute_next_capture_at
@@ -66,6 +71,10 @@ class InstallationCreate(BaseModel):
     flash_gpio_pin: int | str
     light_color: str | None = None
     flash_color: str | None = None
+    light_pin_mode: PinMode | None = None
+    flash_pin_mode: PinMode | None = None
+    light_brightness: int | None = Field(default=None, ge=0, le=100)
+    flash_brightness: int | None = Field(default=None, ge=0, le=100)
     aruco_size_mm: float | None = Field(default=None, gt=0)
     capture_delay_sec: float | None = Field(default=None, ge=0.0, le=30.0)
 
@@ -89,6 +98,22 @@ class InstallationCreate(BaseModel):
             return None
         return normalize_hex_color(v)
 
+    @field_validator("light_pin_mode", "flash_pin_mode", mode="before")
+    @classmethod
+    def validate_pin_mode(cls, v: Any, info: ValidationInfo) -> PinMode | None:
+        if v is None:
+            return None
+        if isinstance(v, str) and not v.strip():
+            raise ValueError(f"Поле {info.field_name} не может быть пустым")
+        return normalize_pin_mode(v)
+
+    @field_validator("light_brightness", "flash_brightness", mode="before")
+    @classmethod
+    def validate_opt_brightness(cls, v: Any) -> int | None:
+        if v is None:
+            return None
+        return validate_brightness(v)
+
     @model_validator(mode="after")
     def validate_disjoint_pins(self) -> "InstallationCreate":
         light_pins = parse_gpio_pins(self.light_gpio_pin, field_label="light_gpio_pin")
@@ -108,11 +133,31 @@ class InstallationPatch(BaseModel):
     flash_gpio_pin: int | str | None = None
     light_color: str | None = None
     flash_color: str | None = None
+    light_pin_mode: PinMode | None = None
+    flash_pin_mode: PinMode | None = None
+    light_brightness: int | None = Field(default=None, ge=0, le=100)
+    flash_brightness: int | None = Field(default=None, ge=0, le=100)
     aruco_size_mm: float | None = Field(default=None, gt=0)
     capture_delay_sec: float | None = Field(default=None, ge=0.0, le=30.0)
     day_night_enabled: bool | None = Field(default=None, strict=True)
     day_start: str | None = None
     day_end: str | None = None
+
+    @field_validator("light_pin_mode", "flash_pin_mode", mode="before")
+    @classmethod
+    def validate_pin_mode_not_null(cls, v: Any, info: ValidationInfo) -> PinMode:
+        if v is None:
+            raise ValueError(f"Поле {info.field_name} не может быть null")
+        if isinstance(v, str) and not v.strip():
+            raise ValueError(f"Поле {info.field_name} не может быть пустым")
+        return normalize_pin_mode(v)
+
+    @field_validator("light_brightness", "flash_brightness", mode="before")
+    @classmethod
+    def validate_brightness_not_null(cls, v: Any, info: ValidationInfo) -> int:
+        if v is None:
+            raise ValueError(f"Поле {info.field_name} не может быть null")
+        return validate_brightness(v)
 
     @field_validator(
         "name",
@@ -294,6 +339,24 @@ def serialize_installation(
                 **light_snap,
             }
         )
+    elif role == "biologist":
+        light_snap = get_installation_light_snapshot(
+            db, inst, settings_cache=settings_cache
+        )
+        data.update(
+            {
+                "light_pin_mode": light_snap["light_pin_mode"],
+                "flash_pin_mode": light_snap["flash_pin_mode"],
+                "light_brightness": light_snap["light_brightness"],
+                "flash_brightness": light_snap["flash_brightness"],
+                "light_is_rgb": light_snap["light_is_rgb"],
+                "flash_is_rgb": light_snap["flash_is_rgb"],
+                "light_color": light_snap["light_color"],
+                "flash_color": light_snap["flash_color"],
+                "light_state": light_snap["light_state"],
+                "flash_state": light_snap["flash_state"],
+            }
+        )
 
     return data
 
@@ -436,7 +499,7 @@ def list_installations(
     }
 
     # Единая выборка SystemSetting для интервала съёмки и настроек света на время запроса
-    if client_user.role == "developer":
+    if client_user.role in ("developer", "biologist"):
         settings_cache = load_light_settings_cache(
             db,
             inst_ids,
@@ -535,6 +598,32 @@ def create_installation(
     set_installation_channel_color(
         db, inst.id, body.flash_color or DEFAULT_COLOR_HEX, is_flash=True
     )
+    set_installation_channel_pin_mode(
+        db,
+        inst.id,
+        body.light_pin_mode,
+        is_flash=False,
+        pins_count=len(light_pins),
+    )
+    set_installation_channel_pin_mode(
+        db,
+        inst.id,
+        body.flash_pin_mode,
+        is_flash=True,
+        pins_count=len(flash_pins),
+    )
+    set_installation_channel_brightness(
+        db,
+        inst.id,
+        body.light_brightness if body.light_brightness is not None else 100,
+        is_flash=False,
+    )
+    set_installation_channel_brightness(
+        db,
+        inst.id,
+        body.flash_brightness if body.flash_brightness is not None else 100,
+        is_flash=True,
+    )
     db.commit()
 
     light_snap = get_installation_light_snapshot(db, inst)
@@ -587,6 +676,8 @@ def patch_installation(
         inst.culture_name = update_data["culture_name"]
 
     warnings: list[str] = []
+    target_light_pins: list[int] | None = None
+    target_flash_pins: list[int] | None = None
     # Валидация пинов (только Developer)
     if "light_gpio_pin" in update_data or "flash_gpio_pin" in update_data:
         if inst.is_archived:
@@ -613,12 +704,68 @@ def patch_installation(
         inst.flash_gpio_pin = new_flash_pins[0]
         set_installation_channel_pins(db, inst.id, new_light_pins, is_flash=False)
         set_installation_channel_pins(db, inst.id, new_flash_pins, is_flash=True)
+        target_light_pins = new_light_pins
+        target_flash_pins = new_flash_pins
+
+        # При смене числа пинов (1 <-> 3) без явного pin_mode ставим дефолт для нового типа
+        if (
+            "light_gpio_pin" in update_data
+            and len(new_light_pins) != len(cur_light_pins)
+            and "light_pin_mode" not in update_data
+        ):
+            set_installation_channel_pin_mode(
+                db, inst.id, None, is_flash=False, pins_count=len(new_light_pins)
+            )
+        if (
+            "flash_gpio_pin" in update_data
+            and len(new_flash_pins) != len(cur_flash_pins)
+            and "flash_pin_mode" not in update_data
+        ):
+            set_installation_channel_pin_mode(
+                db, inst.id, None, is_flash=True, pins_count=len(new_flash_pins)
+            )
 
         light_snap = get_installation_light_snapshot(db, inst)
         for p in new_light_pins:
             app_state.set_pin_state(p, light_snap["light_state"])
         for p in new_flash_pins:
             app_state.set_pin_state(p, light_snap["flash_state"])
+
+    if "light_pin_mode" in update_data:
+        pins_for_mode = (
+            target_light_pins
+            if target_light_pins is not None
+            else get_installation_channel_pins(db, inst, is_flash=False)
+        )
+        set_installation_channel_pin_mode(
+            db,
+            inst.id,
+            update_data["light_pin_mode"],
+            is_flash=False,
+            pins_count=len(pins_for_mode),
+        )
+    if "flash_pin_mode" in update_data:
+        pins_for_mode = (
+            target_flash_pins
+            if target_flash_pins is not None
+            else get_installation_channel_pins(db, inst, is_flash=True)
+        )
+        set_installation_channel_pin_mode(
+            db,
+            inst.id,
+            update_data["flash_pin_mode"],
+            is_flash=True,
+            pins_count=len(pins_for_mode),
+        )
+
+    if "light_brightness" in update_data:
+        set_installation_channel_brightness(
+            db, inst.id, update_data["light_brightness"], is_flash=False
+        )
+    if "flash_brightness" in update_data:
+        set_installation_channel_brightness(
+            db, inst.id, update_data["flash_brightness"], is_flash=True
+        )
 
     if "light_color" in update_data:
         set_installation_channel_color(

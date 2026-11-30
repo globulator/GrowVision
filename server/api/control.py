@@ -23,6 +23,7 @@ from server.core.light_state import (
     set_global_day_night_settings,
     set_global_light_mode,
     set_individual_light_state,
+    set_installation_channel_brightness,
     set_installation_channel_color,
     set_installation_day_night_settings,
     sync_app_state_pins,
@@ -37,7 +38,7 @@ from server.core.system_status import (
 )
 from server.db.models import Capture, EdgeCommand, Installation, SystemSetting, User
 from shared.light_cycle import normalize_hhmm, validate_day_night_window
-from shared.pins import format_gpio_pins, normalize_hex_color
+from shared.pins import format_gpio_pins, normalize_hex_color, validate_brightness
 
 router = APIRouter(prefix="/api/control", tags=["control"])
 captures_router = APIRouter(prefix="/api/captures", tags=["captures"])
@@ -87,6 +88,7 @@ class LightRequest(BaseModel):
     state: bool | None = Field(default=None, strict=True)
     mode: LightMode | None = None
     color: str | None = None
+    brightness: int | None = Field(default=None, ge=0, le=100)
 
     @field_validator("target", mode="before")
     @classmethod
@@ -100,18 +102,34 @@ class LightRequest(BaseModel):
             return None
         return normalize_hex_color(v)
 
+    @field_validator("brightness", mode="before")
+    @classmethod
+    def validate_opt_brightness(cls, v: Any) -> int | None:
+        if v is None:
+            return None
+        return validate_brightness(v)
+
     @model_validator(mode="after")
     def validate_state_or_mode(self) -> "LightRequest":
         if self.target == "all" and self.color is not None:
             raise ValueError("Выбор HEX-цвета доступен только для конкретной установки")
-        if self.state is None and self.mode is None and self.color is None:
-            raise ValueError("Необходимо указать state, mode или color")
+        if self.target == "all" and self.brightness is not None:
+            raise ValueError(
+                "Управление яркостью доступно только для конкретной установки"
+            )
+        if (
+            self.state is None
+            and self.mode is None
+            and self.color is None
+            and self.brightness is None
+        ):
+            raise ValueError("Необходимо указать state, mode, color или brightness")
         if self.target != "all" and self.state is None:
             if self.mode in ("on", "off"):
                 self.state = self.mode == "on"
-            elif self.color is None:
+            elif self.color is None and self.brightness is None:
                 raise ValueError(
-                    "Для конкретной установки необходимо указать state (true/false) или color (#RRGGBB)"
+                    "Для конкретной установки необходимо указать state (true/false), color (#RRGGBB) или brightness (0..100)"
                 )
         return self
 
@@ -122,6 +140,7 @@ class RelayTestRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     target: int | Literal["all"]
+    channel: Literal["light", "flash", "all"] | None = None
 
     @field_validator("target", mode="before")
     @classmethod
@@ -458,6 +477,10 @@ async def _execute_light_control(
                 "flash_pins": snap["flash_pins"],
                 "light_color": snap["light_color"],
                 "flash_color": snap["flash_color"],
+                "light_pin_mode": snap["light_pin_mode"],
+                "flash_pin_mode": snap["flash_pin_mode"],
+                "light_brightness": snap["light_brightness"],
+                "flash_brightness": snap["flash_brightness"],
                 "light_state": eff_light,
                 "flash_state": eff_flash,
             }
@@ -518,11 +541,46 @@ async def _execute_light_control(
     snap = get_installation_light_snapshot(db, inst)
     channel_pins = snap["flash_pins"] if is_flash else snap["light_pins"]
     saved_color = snap["flash_color"] if is_flash else snap["light_color"]
+    pin_mode = snap["flash_pin_mode"] if is_flash else snap["light_pin_mode"]
+    saved_brightness = (
+        snap["flash_brightness"] if is_flash else snap["light_brightness"]
+    )
     next_color = body.color if body.color is not None else saved_color
     current_ind_state = (
         snap["individual_flash_state"] if is_flash else snap["individual_light_state"]
     )
-    next_ind_state = bool(body.state) if body.state is not None else current_ind_state
+
+    if body.brightness is not None:
+        if pin_mode == "pwm":
+            next_brightness = body.brightness
+            brightness_changed = True
+            next_state_arg: bool | None = (
+                (body.brightness > 0) if body.state is None else body.state
+            )
+        else:
+            next_state_arg = (body.brightness > 0) if body.state is None else body.state
+            next_brightness = 100 if next_state_arg else 0
+            brightness_changed = True
+    else:
+        next_state_arg = body.state
+        if pin_mode == "pwm":
+            if body.state is True and saved_brightness == 0:
+                next_brightness = 100
+                brightness_changed = True
+            else:
+                next_brightness = saved_brightness
+                brightness_changed = False
+        else:
+            if body.state is not None:
+                next_brightness = 100 if body.state else 0
+                brightness_changed = next_brightness != saved_brightness
+            else:
+                next_brightness = saved_brightness
+                brightness_changed = False
+
+    next_ind_state = (
+        bool(next_state_arg) if next_state_arg is not None else current_ind_state
+    )
     global_mode = get_global_light_mode(db, is_flash=is_flash)
     if is_flash:
         eff_state = compute_effective_state(global_mode, next_ind_state)
@@ -542,7 +600,7 @@ async def _execute_light_control(
 
     # Изменение только цвета при эффективно выключенном канале:
     # сохраняем цвет в БД, не включая лампу!
-    if body.state is None and not eff_state:
+    if next_state_arg is None and body.brightness is None and not eff_state:
         if body.color is not None:
             set_installation_channel_color(db, inst.id, next_color, is_flash=is_flash)
             for other in (
@@ -565,6 +623,8 @@ async def _execute_light_control(
             "locked": is_locked,
             "lock_reason": lock_reason,
             "color": next_color,
+            "pin_mode": pin_mode,
+            "brightness": next_brightness,
             "pins": channel_pins,
             "is_rgb": len(channel_pins) == 3,
             "pin_states": {
@@ -581,6 +641,8 @@ async def _execute_light_control(
         mode=global_mode,
         pins=channel_pins,
         color=next_color,
+        pin_mode=pin_mode,
+        brightness=next_brightness,
     )
     cmd = EdgeCommand(
         command_type=command_type,
@@ -595,8 +657,12 @@ async def _execute_light_control(
 
     finished_cmd = await wait_command_result(cmd.id, 10.0, db)
     if finished_cmd.status == "done":
-        if body.state is not None:
+        if next_state_arg is not None:
             set_individual_light_state(db, inst.id, next_ind_state, is_flash=is_flash)
+        if brightness_changed:
+            set_installation_channel_brightness(
+                db, inst.id, next_brightness, is_flash=is_flash
+            )
         if body.color is not None:
             set_installation_channel_color(db, inst.id, next_color, is_flash=is_flash)
         # Синхронизируем установки, разделяющие те же физические GPIO-пины
@@ -608,9 +674,13 @@ async def _execute_light_control(
         )
         for other in other_insts:
             other_pins = get_installation_channel_pins(db, other, is_flash=is_flash)
-            if body.state is not None and (set(other_pins) & channel_set):
+            if next_state_arg is not None and (set(other_pins) & channel_set):
                 set_individual_light_state(
                     db, other.id, next_ind_state, is_flash=is_flash
+                )
+            if brightness_changed and other_pins == channel_pins:
+                set_installation_channel_brightness(
+                    db, other.id, next_brightness, is_flash=is_flash
                 )
             if body.color is not None and other_pins == channel_pins:
                 set_installation_channel_color(
@@ -628,6 +698,8 @@ async def _execute_light_control(
         "locked": is_locked,
         "lock_reason": lock_reason,
         "color": next_color,
+        "pin_mode": pin_mode,
+        "brightness": next_brightness,
         "pins": channel_pins,
         "is_rgb": len(channel_pins) == 3,
         "pin_states": {str(k): v for k, v in app_state.get_all_pin_states().items()},
@@ -682,27 +754,34 @@ async def control_relay_test(
     initial_states: dict[str, bool] = {
         str(pin): val for pin, val in computed_pins.items()
     }
+    selected_channel = body.channel or "all"
     channels_payload: list[dict[str, Any]] = []
     for t_inst in target_insts:
         t_snap = get_installation_light_snapshot(db, t_inst)
-        channels_payload.append(
-            {
-                "installation_id": t_inst.id,
-                "role": "light",
-                "pins": t_snap["light_pins"],
-                "state": t_snap["light_state"],
-                "color": t_snap["light_color"],
-            }
-        )
-        channels_payload.append(
-            {
-                "installation_id": t_inst.id,
-                "role": "flash",
-                "pins": t_snap["flash_pins"],
-                "state": t_snap["flash_state"],
-                "color": t_snap["flash_color"],
-            }
-        )
+        if selected_channel in ("all", "light"):
+            channels_payload.append(
+                {
+                    "installation_id": t_inst.id,
+                    "role": "light",
+                    "pins": t_snap["light_pins"],
+                    "state": t_snap["light_state"],
+                    "color": t_snap["light_color"],
+                    "pin_mode": t_snap["light_pin_mode"],
+                    "brightness": t_snap["light_brightness"],
+                }
+            )
+        if selected_channel in ("all", "flash"):
+            channels_payload.append(
+                {
+                    "installation_id": t_inst.id,
+                    "role": "flash",
+                    "pins": t_snap["flash_pins"],
+                    "state": t_snap["flash_state"],
+                    "color": t_snap["flash_color"],
+                    "pin_mode": t_snap["flash_pin_mode"],
+                    "brightness": t_snap["flash_brightness"],
+                }
+            )
 
     cmd = EdgeCommand(
         command_type="RELAY_TEST",
@@ -942,6 +1021,10 @@ def _build_relays_snapshot(db: Session) -> dict[str, Any]:
                 "flash_is_rgb": snap["flash_is_rgb"],
                 "light_color": snap["light_color"],
                 "flash_color": snap["flash_color"],
+                "light_pin_mode": snap["light_pin_mode"],
+                "flash_pin_mode": snap["flash_pin_mode"],
+                "light_brightness": snap["light_brightness"],
+                "flash_brightness": snap["flash_brightness"],
                 "individual_light_state": snap["individual_light_state"],
                 "individual_flash_state": snap["individual_flash_state"],
                 "light_state": snap["light_state"],
