@@ -1324,6 +1324,118 @@ class VisionPipeline:
                     if diff == 0:
                         break
 
+        # Если указана целевая площадь, дополнительно подстраиваем пороги под реальную маску
+        if area_value is not None and area_value > 0:
+            target_area = float(area_value)
+
+            def _total_area(meas_list: list[PlantMeasurementMeta]) -> float:
+                cm2_vals = [
+                    float(m.area_cm2) for m in meas_list if m.area_cm2 is not None
+                ]
+                if cm2_vals:
+                    return sum(cm2_vals)
+                return sum(float(m.area_px) for m in meas_list)
+
+            cur_area = _total_area(measurements)
+            best_area_diff = abs(cur_area - target_area)
+            cur_count_diff = (
+                abs(len(measurements) - plant_count)
+                if (plant_count is not None and plant_count >= 0)
+                else 0
+            )
+            if len(measurements) == 0 or best_area_diff > target_area * 0.05:
+                area_candidates: list[dict[str, Any]] = []
+                if cur_area < target_area:
+                    for step in (1, 2, 3):
+                        area_candidates.append(
+                            {
+                                **best_weights,
+                                "s_min": max(
+                                    15, int(best_weights["s_min"]) - 15 * step
+                                ),
+                                "v_min": max(
+                                    15, int(best_weights["v_min"]) - 12 * step
+                                ),
+                                "h_min": max(10, int(best_weights["h_min"]) - 3 * step),
+                                "h_max": min(
+                                    105, int(best_weights["h_max"]) + 3 * step
+                                ),
+                                "onnx_threshold": max(
+                                    0.15,
+                                    float(best_weights["onnx_threshold"]) - 0.1 * step,
+                                ),
+                                "merge_distance_px": min(
+                                    25,
+                                    int(best_weights["merge_distance_px"]) + 2 * step,
+                                ),
+                            }
+                        )
+                else:
+                    for step in (1, 2, 3):
+                        new_h_min = int(best_weights["h_min"]) + 2 * step
+                        new_h_max = int(best_weights["h_max"]) - 2 * step
+                        if new_h_min >= new_h_max - 4:
+                            mid = (
+                                int(best_weights["h_min"]) + int(best_weights["h_max"])
+                            ) // 2
+                            new_h_min, new_h_max = mid - 2, mid + 2
+                        area_candidates.append(
+                            {
+                                **best_weights,
+                                "s_min": min(
+                                    220, int(best_weights["s_min"]) + 18 * step
+                                ),
+                                "v_min": min(
+                                    220, int(best_weights["v_min"]) + 15 * step
+                                ),
+                                "h_min": new_h_min,
+                                "h_max": new_h_max,
+                                "onnx_threshold": min(
+                                    0.85,
+                                    float(best_weights["onnx_threshold"]) + 0.1 * step,
+                                ),
+                            }
+                        )
+
+                for cand_raw in area_candidates:
+                    cand = normalize_cv_weights(cand_raw)
+                    cand_ann, cand_meas = self.segment_plants(
+                        cv_input,
+                        aruco_area_px=aruco_area,
+                        aruco_size_mm=aruco_size_mm,
+                        inst_name=inst_name,
+                        culture_name=culture_name,
+                        camera_name=camera_name,
+                        captured_at=captured_at,
+                        aruco_corners=aruco_corners,
+                        color_marker_corners=color_corners,
+                        segmentation_mode=segmentation_mode,
+                        weights_override=cand,
+                        target_plant_count=plant_count,
+                    )
+                    if plant_count is not None and plant_count >= 0:
+                        cand_count_diff = abs(len(cand_meas) - plant_count)
+                        if cand_count_diff > cur_count_diff:
+                            continue
+                    elif len(cand_meas) == 0:
+                        continue
+
+                    cand_area_diff = abs(_total_area(cand_meas) - target_area)
+                    better_count = (
+                        plant_count is not None
+                        and plant_count >= 0
+                        and abs(len(cand_meas) - plant_count) < cur_count_diff
+                    )
+                    if better_count or cand_area_diff < best_area_diff:
+                        if plant_count is not None and plant_count >= 0:
+                            cur_count_diff = abs(len(cand_meas) - plant_count)
+                        best_area_diff = cand_area_diff
+                        best_weights = cand
+                        annotated_bytes = cand_ann
+                        measurements = cand_meas
+                        if best_area_diff <= target_area * 0.03 and cur_count_diff == 0:
+                            break
+
         updated_state["weights"] = normalize_cv_weights(best_weights)
         saved_state = self.set_weights_state(updated_state, persist=persist)
         if not annotated_bytes:

@@ -571,3 +571,111 @@ def test_orchestrator_pin_modes_heartbeat_light_relay_test_and_capture(
     assert hw.get_mock_pwm(18) == pytest.approx(0.35, abs=1e-4)
     assert hw.get_pin_state(5) is False
     hw.cleanup()
+
+
+def test_relay_test_single_pwm_logs_ramp_and_orchestrator_single_channel_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+):
+    """Одиночный PWM-канал в RELAY_TEST логирует плавный ramp 0% -> 100% -> 0% и тестируется изолированно при выборе одного канала."""
+    monkeypatch.setattr("edge_agent.hardware.time.sleep", lambda _s: None)
+
+    cfg = _make_config(tmp_path).model_copy(
+        update={"cv_weights_path": tmp_path / "cv_weights.json"}
+    )
+    hw = HardwareManager(mode="mock", mock_cameras=True)
+    client = MagicMock()
+    orch = EdgeOrchestrator(config=cfg, client=client, hardware=hw)
+
+    # Исходное состояние обоих каналов: свет 17 (relay, ON), вспышка 27 (pwm, OFF, яркость 60%)
+    hw.set_light(17, True, source="manual", pin_mode="relay")
+    hw.set_flash(27, False, source="manual", pin_mode="pwm", brightness=60)
+
+    ramp_duties: list[float] = []
+    touched_17_during_test: list[str] = []
+    orig_set_pwm = hw.set_pwm
+    orig_set_pin = hw.set_pin
+
+    def spy_set_pwm(pin, duty, role="gpio", source="manual"):
+        if pin == 27 and source == "relay_test_ramp":
+            ramp_duties.append(duty)
+        if pin == 17 and source.startswith("relay_test"):
+            touched_17_during_test.append(source)
+        return orig_set_pwm(pin, duty, role=role, source=source)
+
+    def spy_set_pin(pin, state, role="gpio", source="manual"):
+        if pin == 17 and source.startswith("relay_test"):
+            touched_17_during_test.append(source)
+        return orig_set_pin(pin, state, role=role, source=source)
+
+    monkeypatch.setattr(hw, "set_pwm", spy_set_pwm)
+    monkeypatch.setattr(hw, "set_pin", spy_set_pin)
+
+    # Передаём в payload["channels"] ТОЛЬКО канал flash (пин 27, режим pwm), хотя у installation есть оба пина 17 и 27
+    cmd_single_flash = CommandItem(
+        id=201,
+        command_type="RELAY_TEST",
+        is_global=False,
+        installation=CommandInstallation(
+            id=1,
+            light_gpio_pin=17,
+            flash_gpio_pin=27,
+            light_pins=[17],
+            flash_pins=[27],
+            light_pin_mode="relay",
+            flash_pin_mode="pwm",
+            flash_brightness=60,
+        ),
+        payload={
+            "channels": [
+                {
+                    "installation_id": 1,
+                    "role": "flash",
+                    "pins": [27],
+                    "state": False,
+                    "pin_mode": "pwm",
+                    "brightness": 60,
+                }
+            ]
+        },
+    )
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        orch._handle_relay_test(cmd_single_flash, duration=1.0)
+
+    # 1. Канал 17 (light) не подмешан и не трогался тестом
+    assert touched_17_during_test == []
+    assert hw.get_pin_state(17) is True
+    res = client.send_command_result.call_args.args[1]
+    assert res.status == "done"
+    assert res.data == {"pin_states": {"27": False}}
+
+    # 2. Плавный ramp реально прошёл 0.0 -> 1.0 -> 0.0 и вернулся в выключенное состояние
+    assert len(ramp_duties) == 41
+    assert ramp_duties[0] == 0.0
+    assert max(ramp_duties) == 1.0
+    assert ramp_duties[-1] == 0.0
+    assert hw.get_pin_state(27) is False
+    assert hw.get_mock_pwm(27) == 0.0
+    assert hw.get_desired_channel_brightness(27) == 60
+
+    # 3. В INFO-логах отчётливо виден старт и плавная смена яркости 0% -> 100% -> 0%
+    info_messages = [r.message for r in caplog.records]
+    assert any(
+        "[RELAY_TEST] BCM 27 (flash) PWM ramp 0% -> 100% -> 0%" in msg
+        for msg in info_messages
+    )
+    step_msgs = [msg for msg in info_messages if "BCM 27 (flash) PWM ramp step:" in msg]
+    assert any("0%" in m for m in step_msgs)
+    assert any("50%" in m for m in step_msgs)
+    assert any("100%" in m for m in step_msgs)
+    assert step_msgs[0].endswith("0% (duty=0.00)")
+    assert step_msgs[-1].endswith("0% (duty=0.00)")
+
+    # Если до теста flash был включён (brightness=60), после ramp возвращается в 0.6
+    hw.set_flash(27, True, source="manual", pin_mode="pwm", brightness=60)
+    cmd_single_flash.payload["channels"][0]["state"] = True
+    orch._handle_relay_test(cmd_single_flash, duration=0.0)
+    assert hw.get_pin_state(27) is True
+    assert hw.get_mock_pwm(27) == pytest.approx(0.6, abs=1e-4)
+    hw.cleanup()

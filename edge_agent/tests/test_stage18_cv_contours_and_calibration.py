@@ -445,3 +445,54 @@ def test_config_cv_weights_path(tmp_path: Path, monkeypatch):
         cfg_custom.cv_weights_path
         == (REPO_ROOT / "edge_agent" / "vision" / "custom_weights.json").resolve()
     )
+
+
+def test_relabel_cli_isolated_without_weights_path_and_area_value_consistency(
+    tmp_path: Path, capsys
+):
+    """relabel_cli без --weights-path/--persist не пишет в repo cv_weights.json, а --area-value согласуется с разметкой."""
+    scene = np.full((240, 320, 3), (20, 20, 20), dtype=np.uint8)
+    # Ядро высокой насыщенности + бледно-зелёная кайма вокруг, чтобы порог влиял на площадь
+    cv2.circle(scene, (160, 120), 42, (90, 175, 90), -1)
+    cv2.circle(scene, (160, 120), 26, (25, 195, 35), -1)
+    raw_path = tmp_path / "raw_area.jpg"
+    out_path = tmp_path / "ann_area.jpg"
+    raw_path.write_bytes(_encode_jpg(scene))
+
+    weights_existed_before = DEFAULT_CV_WEIGHTS_PATH.exists()
+    mtime_before = (
+        DEFAULT_CV_WEIGHTS_PATH.stat().st_mtime if weights_existed_before else None
+    )
+
+    exit_code = relabel_cli_main(
+        [
+            "--raw-path",
+            str(raw_path),
+            "--out-path",
+            str(out_path),
+            "--plant-count",
+            "1",
+            "--area-value",
+            "5400",
+            "--feedback-applied",
+            "--segmentation-mode",
+            "hsv",
+        ]
+    )
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    cli_res = json.loads(captured.out.strip())
+    assert cli_res["ok"] is True
+    assert cli_res["plants_count"] == 1
+    assert out_path.is_file()
+
+    # Проверка консистентности total_area_px в CLI и суммы по measurements
+    meas_sum_px = round(sum(float(m["area_px"]) for m in cli_res["measurements"]), 2)
+    assert cli_res["total_area_px"] == meas_sum_px
+    assert cli_res["total_area_px"] > 3500
+
+    # Проверка отсутствия записи в DEFAULT_CV_WEIGHTS_PATH в репозитории
+    if weights_existed_before:
+        assert DEFAULT_CV_WEIGHTS_PATH.stat().st_mtime == mtime_before
+    else:
+        assert not DEFAULT_CV_WEIGHTS_PATH.exists()

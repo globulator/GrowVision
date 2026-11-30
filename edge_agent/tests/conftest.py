@@ -28,6 +28,7 @@ def test_config(tmp_path: Path, tmp_queue_dir: Path) -> EdgeConfig:
         heartbeat_interval_sec=0.1,
         claim_poll_interval_sec=0.1,
         offline_queue_dir=tmp_queue_dir,
+        cv_weights_path=tmp_path / "cv_weights.json",
         models_dir=models_dir,
         model_name="test_model.onnx",
         capture_interval_hours=1,
@@ -44,6 +45,10 @@ def mock_hardware() -> HardwareManager:
 
 
 @pytest.fixture
-def mock_vision() -> VisionPipeline:
+def mock_vision(tmp_path: Path) -> VisionPipeline:
     """Пайплайн компьютерного зрения в mock-режиме."""
-    return VisionPipeline(model_path=None, mock_mode=True)
+    return VisionPipeline(
+        model_path=None,
+        mock_mode=True,
+        weights_path=tmp_path / "cv_weights.json",
+    )

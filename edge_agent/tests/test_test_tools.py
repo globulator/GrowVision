@@ -119,21 +119,29 @@ def test_rpi_mode_blocks_synthetic(tmp_path: Path):
             hw.capture_frame("cam-non-existent")
 
 
-def test_orchestrator_test_interval_warning_and_debug_log(monkeypatch, caplog):
-    """При старте агента с тестовым интервалом логируется WARNING, а в debug_log_line плановой съёмки попадает факт интервала."""
-    cfg = EdgeConfig(
+def test_orchestrator_test_interval_warning_and_debug_log(
+    tmp_path: Path, monkeypatch, caplog
+):
+    """В RPi-режиме логируется WARNING ТЕСТОВЫЙ ИНТЕРВАЛ СЪЁМКИ и [TEST_INTERVAL=...]; в mock — интервал эмуляции."""
+    cfg_rpi = EdgeConfig(
         server_url="http://127.0.0.1:8000",
         edge_api_key="test_key",
-        hardware_mode="mock",
-        mock_cameras=True,
+        hardware_mode="rpi",
+        mock_cameras=False,
         test_capture_interval_sec=12,
+        offline_queue_dir=tmp_path / "q_rpi",
+        cv_weights_path=tmp_path / "w_rpi.json",
     )
 
     mock_client = MagicMock()
     mock_client.send_heartbeat.return_value = None
     mock_client.upload_capture.return_value = (201, {"capture_id": 1})
 
-    orchestrator = EdgeOrchestrator(config=cfg, client=mock_client)
+    with patch.dict("sys.modules", {"gpiozero": MagicMock()}):
+        orchestrator = EdgeOrchestrator(config=cfg_rpi, client=mock_client)
+    orchestrator.hardware.capture_frame_with_sequence = MagicMock(
+        return_value=b"\xff\xd8\xff\xd9"
+    )
     orchestrator.active_installations = [
         HeartbeatActiveInstallation(
             id=1,
@@ -143,7 +151,8 @@ def test_orchestrator_test_interval_warning_and_debug_log(monkeypatch, caplog):
         )
     ]
 
-    # Проверка WARNING при старте
+    # Проверка WARNING при старте в RPi-режиме
+    caplog.clear()
     with caplog.at_level("WARNING"):
         orchestrator.start()
     orchestrator.stop()
@@ -157,6 +166,34 @@ def test_orchestrator_test_interval_warning_and_debug_log(monkeypatch, caplog):
     assert debug_log is not None
     assert "[TEST_INTERVAL=12s]" in debug_log
     assert orchestrator.last_scheduled_debug_log_line == debug_log
+
+    # В mock-режиме при заданном test_capture_interval_sec=12 пишется про динамический mock-интервал, без WARNING
+    cfg_mock = EdgeConfig(
+        server_url="http://127.0.0.1:8000",
+        edge_api_key="test_key",
+        hardware_mode="mock",
+        mock_cameras=True,
+        test_capture_interval_sec=12,
+        offline_queue_dir=tmp_path / "q_mock",
+        cv_weights_path=tmp_path / "w_mock.json",
+    )
+    orch_mock = EdgeOrchestrator(config=cfg_mock, client=mock_client)
+    orch_mock.active_installations = orchestrator.active_installations
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        orch_mock.start()
+    orch_mock.stop()
+
+    assert not any(
+        "ТЕСТОВЫЙ ИНТЕРВАЛ СЪЁМКИ" in record.message for record in caplog.records
+    )
+    assert any(
+        "mock_capture_interval_sec" in record.message for record in caplog.records
+    )
+    mock_debug_log = orch_mock.trigger_scheduled_capture()
+    assert mock_debug_log is not None
+    assert "[MOCK_INTERVAL=12s]" in mock_debug_log
+    assert "[TEST_INTERVAL=" not in mock_debug_log
 
 
 def test_compute_plant_radius_step_formula():
