@@ -52,6 +52,23 @@ def test_stage17_web_ui_markup_styles_and_roles():
     assert "toggleMobileNav" in app_js
     assert "closeMobileNav" in app_js
 
+    # CSS-инвариант бургер-меню: десктопное скрытие имеет специфичность выше .btn-icon,
+    # а внутри @media (max-width: 768px) бургер показывается с той же/высшей специфичностью.
+    desktop_css, _, mobile_tail = css.partition("@media (max-width: 768px)")
+    assert re.search(
+        r"(?:\.btn-icon\.header-burger-btn|#header-burger-btn)\s*\{[^}]*display:\s*none\s*;",
+        desktop_css,
+    ), "Десктопное скрытие бургера должно иметь специфичность выше .btn-icon"
+    mobile_768_block = mobile_tail.split("@media", 1)[0]
+    assert re.search(
+        r"(?:\.btn-icon\.header-burger-btn|#header-burger-btn)\s*\{[^}]*display:\s*inline-flex\s*;",
+        mobile_768_block,
+    ), "Мобильное правило @media (max-width: 768px) должно показывать бургер"
+    assert re.search(
+        r"\.mobile-nav-drawer\.hidden[^{]*\{[^}]*display:\s*none\s*!important\s*;",
+        css,
+    ), ".mobile-nav-drawer.hidden должно быть скрыто с !important"
+
     # 2. Права ролей и вынос #btn-light-menu из #header-dev-slot
     dev_slot_match = re.search(
         r'<div id="header-dev-slot"[^>]*>(.*?)</div>', html, re.DOTALL
@@ -89,6 +106,7 @@ def test_stage17_web_ui_markup_styles_and_roles():
     assert 'id="login-step-1"' in html
     assert 'id="login-step-2"' in html
     assert 'id="reg-vk-link"' in html
+    assert 'id="reg-name-hint"' in html
     assert 'id="reg-first-name"' in html
     assert 'id="reg-last-name"' in html
     assert 'id="reg-back-btn"' in html
@@ -96,6 +114,13 @@ def test_stage17_web_ui_markup_styles_and_roles():
     assert "/api/auth/web/register/complete" in api_js
     assert "webContinue" in auth_js
     assert "aria-pressed" in auth_js
+    assert "disabled = false" in auth_js
+    assert "readOnly = false" in auth_js
+    assert "Имя и фамилия подтянуты из ВКонтакте (можно изменить)" in auth_js
+    assert (
+        "Не удалось автоматически получить имя из ВКонтакте — введите вручную"
+        in auth_js
+    )
     assert 'id="profile-vk-input"' in html
     assert "vk_handle" in profile_js
     assert "vk_url" in profile_js

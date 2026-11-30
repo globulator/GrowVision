@@ -228,7 +228,13 @@ class AuthService:
 
     @staticmethod
     def fetch_vk_profile(vk_handle: str) -> tuple[str | None, str | None]:
-        """Проверяет существование страницы ВК и извлекает (first_name, last_name)."""
+        """Проверяет страницу ВК и извлекает (first_name, last_name).
+
+        Блокирует регистрацию (400) только при явном отсутствии/удалении страницы
+        (HTTP 404/410 или маркеры _VK_DELETED_MARKERS). При антибот-заглушках,
+        закрытом профиле без имени и сетевых ошибках возвращает (None, None),
+        позволяя пользователю ввести имя и фамилию вручную.
+        """
         clean = vk_handle.lstrip("@").strip().lower()
         if not clean:
             raise HTTPException(
@@ -249,17 +255,16 @@ class AuthService:
                     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
                 },
             )
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Страница ВКонтакте не найдена",
-            ) from exc
+        except httpx.HTTPError:
+            return None, None
 
-        if resp.status_code in (404, 410) or resp.status_code >= 400:
+        if resp.status_code in (404, 410):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Страница ВКонтакте не найдена",
             )
+        if resp.status_code >= 400:
+            return None, None
 
         body = resp.text or ""
         lower_body = body.lower()
@@ -295,11 +300,8 @@ class AuthService:
         cleaned = re.sub(
             r"\s*[|\-—]\s*(ВКонтакте|VK)\s*$", "", cleaned, flags=re.IGNORECASE
         ).strip()
-        if cleaned.lower() in _VK_GENERIC_TITLES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Страница ВКонтакте не найдена",
-            )
+        if not cleaned or cleaned.lower() in _VK_GENERIC_TITLES:
+            return None, None
 
         return _split_full_name(cleaned)
 
