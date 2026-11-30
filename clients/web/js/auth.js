@@ -153,20 +153,20 @@ async function handleContinueSubmit(e) {
   const vk = vkInput ? vkInput.value.trim() : '';
   const accessCode = pwdInput ? pwdInput.value.trim() : '';
 
-  if (!vk || !accessCode) {
-    setInlineError('login-form-error', 'Укажите ссылку/ID ВКонтакте и пароль или инвайт-код');
+  if (!accessCode) {
+    setInlineError('login-form-error', 'Укажите пароль доступа или одноразовый код');
     return;
   }
 
   if (btn) btn.disabled = true;
   try {
-    const res = await api.webContinue({ vk, access_code: accessCode });
+    const res = await api.webContinue({ vk: vk || null, access_code: accessCode });
     if (res && res.status === 'needs_registration') {
       pendingRegistration = {
-        vk,
+        vk: vk || null,
         access_code: accessCode,
-        vk_handle: res.vk_handle || vk,
-        vk_url: res.vk_url || '#',
+        vk_handle: res.vk_handle || '',
+        vk_url: res.vk_url || '',
         role: res.role || 'biologist',
       };
 
@@ -176,13 +176,20 @@ async function handleContinueSubmit(e) {
       const fnInput = document.getElementById('reg-first-name');
       const lnInput = document.getElementById('reg-last-name');
 
-      const firstName = res.first_name || '';
-      const lastName = res.last_name || '';
-      const hasVkName = Boolean(firstName.trim() || lastName.trim());
-
       if (vkLink) {
-        vkLink.textContent = pendingRegistration.vk_handle;
-        vkLink.href = pendingRegistration.vk_url;
+        if (pendingRegistration.vk_handle && pendingRegistration.vk_url) {
+          vkLink.textContent = pendingRegistration.vk_handle;
+          vkLink.setAttribute('href', pendingRegistration.vk_url);
+          vkLink.setAttribute('target', '_blank');
+          vkLink.setAttribute('rel', 'noopener noreferrer');
+          vkLink.className = 'profile-tg-link';
+        } else {
+          vkLink.textContent = 'Контакт не указан';
+          vkLink.removeAttribute('href');
+          vkLink.removeAttribute('target');
+          vkLink.removeAttribute('rel');
+          vkLink.className = 'reg-vk-none';
+        }
       }
       if (roleHint) {
         roleHint.textContent = formatRoleTitle(pendingRegistration.role);
@@ -190,17 +197,15 @@ async function handleContinueSubmit(e) {
       if (fnInput) {
         fnInput.disabled = false;
         fnInput.readOnly = false;
-        fnInput.value = firstName;
+        fnInput.value = '';
       }
       if (lnInput) {
         lnInput.disabled = false;
         lnInput.readOnly = false;
-        lnInput.value = lastName;
+        lnInput.value = '';
       }
       if (nameHint) {
-        nameHint.textContent = hasVkName
-          ? 'Имя и фамилия подтянуты из ВКонтакте (можно изменить)'
-          : 'Не удалось автоматически получить имя из ВКонтакте — введите вручную';
+        nameHint.textContent = 'Введите ваши Имя и Фамилию';
       }
 
       setInlineError('reg-form-error', '');
@@ -212,7 +217,7 @@ async function handleContinueSubmit(e) {
     }
 
     closeLoginModal();
-    showToast(`Успешный вход: ${(res && res.login) || (res && res.vk_handle) || vk}`);
+    showToast(`Успешный вход: ${(res && res.login) || (res && res.vk_handle) || 'пользователь'}`);
     if (typeof authSuccessCallback === 'function') {
       authSuccessCallback(res);
     }
@@ -253,7 +258,7 @@ async function handleRegisterCompleteSubmit(e) {
   if (btn) btn.disabled = true;
   try {
     const res = await api.registerComplete({
-      vk: pendingRegistration.vk,
+      vk: pendingRegistration.vk || null,
       first_name: firstName,
       last_name: lastName || null,
       full_name: fullName,

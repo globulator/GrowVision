@@ -129,6 +129,7 @@ function renderContactValue(container, data) {
   const vkHandle = data.vk_handle ? String(data.vk_handle).trim() : '';
   const vkUrl = data.vk_url ? String(data.vk_url).trim() : '';
   if (vkUrl) {
+    container.appendChild(document.createTextNode('VK: '));
     container.appendChild(createExternalLink(vkUrl, vkHandle || vkUrl));
     return;
   }
@@ -140,6 +141,7 @@ function renderContactValue(container, data) {
   const extStr = data.external_id ? String(data.external_id).trim() : '';
 
   if (tgUrl) {
+    container.appendChild(document.createTextNode('TG: '));
     container.appendChild(
       createExternalLink(tgUrl, cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`)
     );
@@ -159,11 +161,11 @@ function renderContactValue(container, data) {
   }
 
   if (extStr.startsWith('web:') || extStr.startsWith('vk:')) {
-    container.textContent = vkHandle || 'Не указан';
+    container.textContent = vkHandle ? `VK: ${vkHandle}` : 'Не указан';
     return;
   }
 
-  container.textContent = extStr || '—';
+  container.textContent = extStr || 'Не указан';
 }
 
 function fillProfileModal(data) {
@@ -441,20 +443,24 @@ function renderSessionsList(container, sessions) {
 
     const extStr = s.external_id ? String(s.external_id) : '';
     whereVal.appendChild(document.createTextNode(`${formatClientTypeLabel(s.client_type)} · `));
-    if (s.client_type === 'web' && vkUrl) {
+    if (vkUrl) {
+      whereVal.appendChild(document.createTextNode('VK: '));
       whereVal.appendChild(createExternalLink(vkUrl, vkHandle || vkUrl, 'session-user-link'));
-    } else if (s.client_type === 'telegram' && tgUrl) {
+    } else if (tgUrl) {
+      whereVal.appendChild(document.createTextNode('TG: '));
       const tgLabel = cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`;
       whereVal.appendChild(createExternalLink(tgUrl, tgLabel, 'session-user-link'));
-      if (cleanUsername && extStr && !extStr.startsWith('@')) {
+      if (
+        cleanUsername &&
+        extStr &&
+        !extStr.startsWith('@') &&
+        !extStr.startsWith('web:') &&
+        !extStr.startsWith('vk:')
+      ) {
         whereVal.appendChild(document.createTextNode(` (ID: ${extStr})`));
       }
-    } else if (tgUrl) {
-      whereVal.appendChild(
-        createExternalLink(tgUrl, cleanUsername ? `@${cleanUsername}` : `ID: ${extStr}`, 'session-user-link')
-      );
     } else {
-      const idPart = extStr.startsWith('web:') ? 'Без привязки' : extStr || '—';
+      const idPart = extStr.startsWith('web:') ? 'Не указан' : extStr || 'Не указан';
       whereVal.appendChild(document.createTextNode(idPart));
     }
 

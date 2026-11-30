@@ -276,7 +276,8 @@ def test_edge_agent_test_capture_interval_e2e(e2e_uvicorn_server, monkeypatch):
             json={"installation_id": inst_id},
         )
 
-    # 2. Вызываем плановую съёмку через Edge-агент с TEST_CAPTURE_INTERVAL_SEC=10
+    # 2. Вызываем плановую съёмку через Edge-агент с TEST_CAPTURE_INTERVAL_SEC=10:
+    # в режиме mock динамический mock_capture_interval_sec имеет приоритет над .env TEST_CAPTURE_INTERVAL_SEC.
     script = f"""
 from edge_agent.config import EdgeConfig
 from edge_agent.orchestrator import EdgeOrchestrator
@@ -291,8 +292,9 @@ cfg = EdgeConfig(
 orchestrator = EdgeOrchestrator(config=cfg)
 orchestrator.perform_heartbeat()
 assert len(orchestrator.active_installations) == 1
+assert orchestrator.mock_capture_interval_sec == 10
 debug_log = orchestrator.trigger_scheduled_capture()
-assert "[TEST_INTERVAL=10s]" in debug_log
+assert "[MOCK_INTERVAL=10s]" in debug_log
 print("ORCHESTRATOR_SUCCESS")
 """
     sim_env = {

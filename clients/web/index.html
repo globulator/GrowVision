@@ -279,8 +279,8 @@
       <div id="login-step-1" class="auth-step">
         <form id="login-form" class="modal-body">
           <div class="form-group">
-            <label for="login-vk">ВКонтакте (ID или ссылка https://vk.com/...)</label>
-            <input type="text" id="login-vk" class="form-input" placeholder="https://vk.com/id123456 или @username" required autocomplete="username">
+            <label for="login-vk">ВКонтакте (для входа — ID или ссылка; при регистрации необязательно)</label>
+            <input type="text" id="login-vk" class="form-input" placeholder="https://vk.com/id123456, @username или оставьте пустым" autocomplete="username">
           </div>
 
           <div class="form-group password-group">
@@ -1061,7 +1061,7 @@
                 </svg>
               </button>
             </div>
-            <div class="unit-color-panel-body">
+            <div id="unit-color-panel-body" class="unit-color-panel-body">
               <div class="unit-color-sliders">
                 <div class="unit-color-slider-row">
                   <label for="unit-color-r">Красный (R)</label>
@@ -1106,6 +1106,46 @@
                 </div>
               </div>
             </div>
+
+            <div id="unit-color-relay-body" class="unit-color-relay-body hidden">
+              <div class="rgb-relay-toggle-list">
+                <label class="rgb-relay-toggle-row">
+                  <span class="rgb-relay-channel-label">
+                    <span class="rgb-relay-dot rgb-relay-dot-r" aria-hidden="true"></span>
+                    Красный (R)
+                  </span>
+                  <span class="toggle-switch">
+                    <input type="checkbox" id="unit-color-relay-r" data-rgb-channel="r">
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+                <label class="rgb-relay-toggle-row">
+                  <span class="rgb-relay-channel-label">
+                    <span class="rgb-relay-dot rgb-relay-dot-g" aria-hidden="true"></span>
+                    Зелёный (G)
+                  </span>
+                  <span class="toggle-switch">
+                    <input type="checkbox" id="unit-color-relay-g" data-rgb-channel="g">
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+                <label class="rgb-relay-toggle-row">
+                  <span class="rgb-relay-channel-label">
+                    <span class="rgb-relay-dot rgb-relay-dot-b" aria-hidden="true"></span>
+                    Синий (B)
+                  </span>
+                  <span class="toggle-switch">
+                    <input type="checkbox" id="unit-color-relay-b" data-rgb-channel="b">
+                    <span class="toggle-slider"></span>
+                  </span>
+                </label>
+              </div>
+              <div class="rgb-relay-result">
+                <span class="rgb-relay-result-label">Итоговый цвет:</span>
+                <span id="unit-color-relay-preview" class="unit-color-preview rgb-relay-preview" title="Итоговый цвет"></span>
+                <span id="unit-color-relay-hex" class="unit-light-hex rgb-relay-hex">#FFFFFF</span>
+              </div>
+            </div>
           </div>
 
           <!-- Компактная раскрывающаяся плашка индивидуального светового дня (только при редактировании) -->
@@ -1147,21 +1187,9 @@
           </div>
 
           <div class="form-group">
-            <label for="unit-editor-interval">Расписание съёмки (раз в N ч)</label>
-            <input type="number" id="unit-editor-interval" class="form-input" min="1" step="1" placeholder="1">
-          </div>
-
-          <div class="form-group">
-            <label for="unit-editor-camera">Привязанная камера</label>
-            <select id="unit-editor-camera" class="form-input">
-              <option value="">Без камеры</option>
-            </select>
-          </div>
-
-          <div class="form-group">
             <label for="unit-editor-light-pin">GPIO пин света</label>
             <div class="pin-input-row">
-              <input type="text" id="unit-editor-light-pin" class="form-input" placeholder="17 или 17,27,22" required>
+              <input type="text" id="unit-editor-light-pin" class="form-input" placeholder="17 или 17, 27, 22" required>
               <div id="unit-editor-light-pin-mode-group" class="pin-mode-toggle" role="group" aria-label="Режим выхода света">
                 <button type="button" class="pin-mode-btn active" data-pin-mode="relay" title="Реле (вкл/выкл)" aria-label="Реле (вкл/выкл)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></button>
                 <button type="button" class="pin-mode-btn" data-pin-mode="pwm" title="ШИМ (MOSFET, плавная яркость)" aria-label="ШИМ (MOSFET, плавная яркость)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 16 6 16 6 8 12 8 12 16 18 16 18 8 22 8"/></svg></button>
@@ -1172,12 +1200,24 @@
           <div class="form-group">
             <label for="unit-editor-flash-pin">GPIO пин вспышки</label>
             <div class="pin-input-row">
-              <input type="text" id="unit-editor-flash-pin" class="form-input" placeholder="27 или 12,13,19" required>
+              <input type="text" id="unit-editor-flash-pin" class="form-input" placeholder="27 или 12, 13, 19" required>
               <div id="unit-editor-flash-pin-mode-group" class="pin-mode-toggle" role="group" aria-label="Режим выхода вспышки">
                 <button type="button" class="pin-mode-btn active" data-pin-mode="relay" title="Реле (вкл/выкл)" aria-label="Реле (вкл/выкл)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></button>
                 <button type="button" class="pin-mode-btn" data-pin-mode="pwm" title="ШИМ (MOSFET, плавная яркость)" aria-label="ШИМ (MOSFET, плавная яркость)"><svg class="icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 16 6 16 6 8 12 8 12 16 18 16 18 8 22 8"/></svg></button>
               </div>
             </div>
+          </div>
+
+          <div class="form-group">
+            <label for="unit-editor-interval">Расписание съёмки (раз в N ч)</label>
+            <input type="number" id="unit-editor-interval" class="form-input" min="1" step="1" placeholder="1">
+          </div>
+
+          <div class="form-group">
+            <label for="unit-editor-camera">Привязанная камера</label>
+            <select id="unit-editor-camera" class="form-input">
+              <option value="">Без камеры</option>
+            </select>
           </div>
 
           <div class="form-group">

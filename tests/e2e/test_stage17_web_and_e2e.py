@@ -116,15 +116,15 @@ def test_stage17_web_ui_markup_styles_and_roles():
     assert "aria-pressed" in auth_js
     assert "disabled = false" in auth_js
     assert "readOnly = false" in auth_js
-    assert "Имя и фамилия подтянуты из ВКонтакте (можно изменить)" in auth_js
-    assert (
-        "Не удалось автоматически получить имя из ВКонтакте — введите вручную"
-        in auth_js
-    )
+    assert "Введите ваши Имя и Фамилию" in auth_js
+    assert "Контакт не указан" in auth_js
+    assert "Не удалось автоматически получить имя из ВКонтакте" not in auth_js
     assert 'id="profile-vk-input"' in html
     assert "vk_handle" in profile_js
     assert "vk_url" in profile_js
     assert "telegram_url" in profile_js
+    assert "VK: " in profile_js
+    assert "TG: " in profile_js
     assert "noopener noreferrer" in profile_js
 
     # 5. Офлайн-состояние ESP в Web UI
@@ -176,25 +176,13 @@ def test_stage17_web_ui_markup_styles_and_roles():
             assert res.returncode == 0, f"Синтаксическая ошибка в {rel}: {res.stderr}"
 
 
-def test_stage17_vk_auth_roles_and_sessions_e2e(e2e_uvicorn_server, monkeypatch):
+def test_stage17_vk_auth_roles_and_sessions_e2e(e2e_uvicorn_server):
     """E2E проверка единого ВК-входа/регистрации, bio-pass, инвайтов, профиля, сессий и прав ролей."""
     server_data = e2e_uvicorn_server
     base_url = server_data["base_url"]
     dev_pass = server_data["dev_pass"]
     bio_pass = server_data["bio_pass"]
     client_key = server_data["client_key"]
-
-    def fake_fetch_vk(vk_handle: str):
-        if "unknown_404" in vk_handle:
-            from fastapi import HTTPException
-
-            raise HTTPException(status_code=400, detail="Страница ВКонтакте не найдена")
-        return ("Мария", "Гроувижн")
-
-    monkeypatch.setattr(
-        "server.core.auth_service.AuthService.fetch_vk_profile",
-        staticmethod(fake_fetch_vk),
-    )
 
     with httpx.Client(base_url=base_url) as bio_client:
         # 1. Шаг 1 ВК-входа с bio-pass (новый пользователь) -> needs_registration
@@ -209,8 +197,8 @@ def test_stage17_vk_auth_roles_and_sessions_e2e(e2e_uvicorn_server, monkeypatch)
         assert cont_data["role"] == "biologist"
         assert cont_data["vk_handle"] == "@id555001"
         assert cont_data["vk_url"] == "https://vk.com/id555001"
-        assert cont_data["first_name"] == "Мария"
-        assert cont_data["last_name"] == "Гроувижн"
+        assert cont_data["first_name"] is None
+        assert cont_data["last_name"] is None
 
         # 2. Шаг 2: завершение регистрации (пользователь может отредактировать фамилию)
         r_reg = bio_client.post(
@@ -385,18 +373,13 @@ def test_stage17_vk_auth_roles_and_sessions_e2e(e2e_uvicorn_server, monkeypatch)
         )
 
 
-def test_stage17_db_maintenance_and_mock_interval_e2e(e2e_uvicorn_server, monkeypatch):
+def test_stage17_db_maintenance_and_mock_interval_e2e(e2e_uvicorn_server):
     """E2E проверка 4 режимов обслуживания БД и настройки mock_capture_interval_sec."""
     server_data = e2e_uvicorn_server
     base_url = server_data["base_url"]
     dev_pass = server_data["dev_pass"]
     edge_key = server_data["edge_key"]
     session_factory = server_data["session_factory"]
-
-    monkeypatch.setattr(
-        "server.core.auth_service.AuthService.fetch_vk_profile",
-        staticmethod(lambda _vk: ("Админ", "Тест")),
-    )
 
     from server.db.models import Camera, Installation
 
@@ -537,18 +520,13 @@ def test_stage17_db_maintenance_and_mock_interval_e2e(e2e_uvicorn_server, monkey
         assert r_me_after.json()["role"] == "guest"
 
 
-def test_stage17_live_segmentation_capabilities_e2e(e2e_uvicorn_server, monkeypatch):
+def test_stage17_live_segmentation_capabilities_e2e(e2e_uvicorn_server):
     """E2E проверка полей segmentation_mode, available_segmentation_modes, onnx_available и onnx_unavailable_reason."""
     server_data = e2e_uvicorn_server
     base_url = server_data["base_url"]
     dev_pass = server_data["dev_pass"]
     edge_key = server_data["edge_key"]
     session_factory = server_data["session_factory"]
-
-    monkeypatch.setattr(
-        "server.core.auth_service.AuthService.fetch_vk_profile",
-        staticmethod(lambda _vk: ("Live", "Dev")),
-    )
 
     from server.db.models import Camera
 
