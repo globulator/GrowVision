@@ -1,6 +1,5 @@
 """Сервис аутентификации, инвайт-кодов, профилей ВК/Telegram и управления сессиями."""
 
-import html
 import re
 import secrets
 import uuid
@@ -8,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -32,26 +30,6 @@ _VK_HOSTS = {
     "www.vk.ru",
 }
 _VK_HANDLE_RE = re.compile(r"^[a-z0-9_.]{1,64}$")
-_VK_DELETED_MARKERS = (
-    "страница не найдена",
-    "страница удалена",
-    "пользователь удалён",
-    "пользователь удален",
-    "page not found",
-    "404 not found",
-    "this page is not available",
-    "profile_deleted",
-)
-_VK_GENERIC_TITLES = {
-    "",
-    "вконтакте",
-    "vk",
-    "добро пожаловать",
-    "вход",
-    "регистрация",
-    "ошибка",
-    "404",
-}
 
 
 def _split_full_name(full_name: str | None) -> tuple[str | None, str | None]:
@@ -225,96 +203,6 @@ class AuthService:
         vk_handle = f"@{clean}"
         vk_url = f"https://vk.com/{clean}"
         return vk_handle, vk_url
-
-    @staticmethod
-    def fetch_vk_profile(vk_handle: str) -> tuple[str | None, str | None]:
-        """Проверяет страницу ВК и извлекает (first_name, last_name).
-
-        Блокирует регистрацию (400) только при явном отсутствии/удалении страницы
-        (HTTP 404/410 или маркеры _VK_DELETED_MARKERS). При антибот-заглушках,
-        закрытом профиле без имени и сетевых ошибках возвращает (None, None),
-        позволяя пользователю ввести имя и фамилию вручную.
-        """
-        clean = vk_handle.lstrip("@").strip().lower()
-        if not clean:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Страница ВКонтакте не найдена",
-            )
-        url = f"https://vk.com/{clean}"
-        try:
-            resp = httpx.get(
-                url,
-                timeout=4.0,
-                follow_redirects=True,
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                    ),
-                    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-                },
-            )
-        except httpx.HTTPError:
-            return None, None
-
-        if resp.status_code in (404, 410):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Страница ВКонтакте не найдена",
-            )
-        if resp.status_code >= 400:
-            return None, None
-
-        body = resp.text or ""
-
-        raw_title: str | None = None
-        og_match = re.search(
-            r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']*)["\']',
-            body,
-            flags=re.IGNORECASE,
-        ) or re.search(
-            r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+property=["\']og:title["\']',
-            body,
-            flags=re.IGNORECASE,
-        )
-        if og_match:
-            raw_title = og_match.group(1)
-        else:
-            title_match = re.search(
-                r"<title[^>]*>(.*?)</title>", body, flags=re.IGNORECASE | re.DOTALL
-            )
-            if title_match:
-                raw_title = title_match.group(1)
-
-        if raw_title is not None:
-            cleaned = html.unescape(raw_title).strip()
-            cleaned = re.sub(
-                r"\s*[|\-—]\s*(ВКонтакте|VK)\s*$", "", cleaned, flags=re.IGNORECASE
-            ).strip()
-            lower_cleaned = cleaned.lower()
-            if any(marker in lower_cleaned for marker in _VK_DELETED_MARKERS):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Страница ВКонтакте не найдена",
-                )
-            if cleaned and lower_cleaned not in _VK_GENERIC_TITLES:
-                return _split_full_name(cleaned)
-
-        # Проверяем маркеры удаления только по видимому тексту (без script/style бандлов).
-        visible_body = re.sub(
-            r"<(script|style)\b[^>]*>.*?</\1>",
-            " ",
-            body,
-            flags=re.IGNORECASE | re.DOTALL,
-        ).lower()
-        if any(marker in visible_body for marker in _VK_DELETED_MARKERS):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Страница ВКонтакте не найдена",
-            )
-
-        return None, None
 
     @classmethod
     def build_me_response(cls, user: User, db: Session) -> MeResponse:
@@ -727,11 +615,11 @@ class AuthService:
     def continue_web_auth(
         cls,
         db: Session,
-        vk_raw: str,
+        vk_raw: str | None,
         access_code_raw: str,
         settings: Settings | None = None,
     ) -> tuple[User | None, dict[str, Any]]:
-        """Шаг 1 единого сценария входа/регистрации Web через ВК."""
+        """Шаг 1 единого сценария входа/регистрации Web по коду доступа и (опционально) ВК."""
         now = datetime.now(UTC)
         role, matched_invite = cls.resolve_web_access_code(
             db,
@@ -740,7 +628,19 @@ class AuthService:
             now=now,
             error_status=status.HTTP_401_UNAUTHORIZED,
         )
-        vk_handle, vk_url = cls.normalize_vk_input(vk_raw)
+        vk_cleaned = (vk_raw or "").strip()
+        if not vk_cleaned:
+            return None, {
+                "status": "needs_registration",
+                "action": "register",
+                "role": role,
+                "vk_handle": None,
+                "vk_url": None,
+                "first_name": None,
+                "last_name": None,
+            }
+
+        vk_handle, vk_url = cls.normalize_vk_input(vk_cleaned)
 
         user = (
             db.query(User)
@@ -769,16 +669,15 @@ class AuthService:
                 "vk_url": vk_url,
             }
 
-        # Новый пользователь: инвайт НЕ сжигаем, проверяем страницу ВК и возвращаем имя/фамилию
-        fn, ln = cls.fetch_vk_profile(vk_handle)
+        # Новый пользователь: инвайт НЕ сжигаем, HTTP-запросов в vk.com не делаем
         return None, {
             "status": "needs_registration",
             "action": "register",
             "role": role,
             "vk_handle": vk_handle,
             "vk_url": vk_url,
-            "first_name": fn,
-            "last_name": ln,
+            "first_name": None,
+            "last_name": None,
         }
 
     @classmethod

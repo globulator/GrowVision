@@ -1,9 +1,9 @@
 """Тесты этапа 17: единая БД и maintenance, ВК-авторизация, права биолога, ONNX/HSV и mock_capture_interval_sec."""
 
+import uuid
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -470,8 +470,17 @@ def test_db_status_and_maintenance_modes(stage17_env, client: TestClient):
     assert (media_dir / ".gitkeep").exists()
 
 
-def test_vk_normalization_and_fetch_profile(monkeypatch: pytest.MonkeyPatch):
-    """Нормализация различных форматов ВК-ввода и парсинг профиля ВК."""
+def test_vk_normalization_and_no_vk_http_requests(
+    stage17_env, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """Нормализация ВК-ввода, удаление fetch_vk_profile и отсутствие HTTP-запросов к vk.com."""
+    from server.core import auth_service as auth_service_mod
+
+    assert not hasattr(AuthService, "fetch_vk_profile")
+    assert not hasattr(auth_service_mod, "_VK_DELETED_MARKERS")
+    assert not hasattr(auth_service_mod, "_VK_GENERIC_TITLES")
+    assert not hasattr(auth_service_mod, "httpx")
+
     assert AuthService.normalize_vk_input("https://vk.com/Durov?w=wall1") == (
         "@durov",
         "https://vk.com/durov",
@@ -507,181 +516,29 @@ def test_vk_normalization_and_fetch_profile(monkeypatch: pytest.MonkeyPatch):
             AuthService.normalize_vk_input(bad)
         assert exc_info.value.status_code == 400
 
-    # Успешный парсинг og:title и title (включая закрытый профиль с именем в <title>)
-    def fake_get_ok(url: str, **kwargs):
-        return SimpleNamespace(
-            status_code=200,
-            text='<html><head><meta property="og:title" content="Анна Садовая | ВКонтакте"></head></html>',
-        )
+    # Гарантируем, что /web/continue с новым ВК не совершает никаких HTTP-запросов к vk.com
+    def forbid_http(*args, **kwargs):
+        raise AssertionError("HTTP-запросы к vk.com запрещены")
 
-    monkeypatch.setattr("server.core.auth_service.httpx.get", fake_get_ok)
-    assert AuthService.fetch_vk_profile("@anna_vk") == ("Анна", "Садовая")
-
-    def fake_get_closed_with_name(url: str, **kwargs):
-        return SimpleNamespace(
-            status_code=200,
-            text=(
-                "<html><head><title>Олег Петров | ВКонтакте</title></head>"
-                "<body>Это закрытый профиль</body></html>"
-            ),
-        )
-
-    monkeypatch.setattr("server.core.auth_service.httpx.get", fake_get_closed_with_name)
-    assert AuthService.fetch_vk_profile("@oleg_vk") == ("Олег", "Петров")
-
-    # Антибот-заглушка «ВКонтакте | ВКонтакте», стена входа, пустой title, коды >= 400 (кроме 404/410)
-    # и сетевая ошибка/таймаут -> НЕ блокируют регистрацию, возвращают (None, None)
-    for fallback_resp in (
-        SimpleNamespace(
-            status_code=200,
-            text="<html><head><title>ВКонтакте | ВКонтакте</title></head></html>",
-        ),
-        SimpleNamespace(
-            status_code=200,
-            text="<html><head><title>Вход | ВКонтакте</title></head></html>",
-        ),
-        SimpleNamespace(
-            status_code=200,
-            text="<html><body>Закрытый профиль без title</body></html>",
-        ),
-        SimpleNamespace(status_code=403, text="Forbidden"),
-        SimpleNamespace(status_code=503, text="Service Unavailable"),
-    ):
-        monkeypatch.setattr(
-            "server.core.auth_service.httpx.get",
-            lambda url, _r=fallback_resp, **kwargs: _r,
-        )
-        assert AuthService.fetch_vk_profile("@fallback_vk") == (None, None)
-
-    def fake_get_timeout(url: str, **kwargs):
-        raise httpx.ConnectTimeout("vk timeout")
-
-    monkeypatch.setattr("server.core.auth_service.httpx.get", fake_get_timeout)
-    assert AuthService.fetch_vk_profile("@timeout_vk") == (None, None)
-
-    # 404, 410 или явный маркер удалённой/несуществующей страницы -> HTTP 400
-    for deleted_resp in (
-        SimpleNamespace(status_code=404, text="<html><title>404</title></html>"),
-        SimpleNamespace(status_code=410, text="<html><title>410</title></html>"),
-        SimpleNamespace(
-            status_code=200,
-            text="<html><body>Страница не найдена</body></html>",
-        ),
-        SimpleNamespace(
-            status_code=200,
-            text='<html><body class="profile_deleted">Пользователь удалён</body></html>',
-        ),
-        SimpleNamespace(
-            status_code=200,
-            text=(
-                "<html><head><title>ВКонтакте | ВКонтакте</title></head>"
-                "<body><div>Страница удалена</div></body></html>"
-            ),
-        ),
-        SimpleNamespace(
-            status_code=200,
-            text="<html><head><title>Страница не найдена | ВКонтакте</title></head></html>",
-        ),
-    ):
-        monkeypatch.setattr(
-            "server.core.auth_service.httpx.get",
-            lambda url, _r=deleted_resp, **kwargs: _r,
-        )
-        with pytest.raises(HTTPException) as exc_deleted:
-            AuthService.fetch_vk_profile("@no_such_vk")
-        assert exc_deleted.value.status_code == 400
-        assert exc_deleted.value.detail == "Страница ВКонтакте не найдена"
-
-
-def test_vk_deleted_markers_ignored_inside_script_and_style(
-    stage17_env, client: TestClient, monkeypatch: pytest.MonkeyPatch
-):
-    """Маркеры удаления внутри <script>/<style> при generic title не вызывают ложный 400."""
-    script_bundle_html = (
-        "<html><head><title>ВКонтакте | ВКонтакте</title>"
-        '<style>.deleted::after { content: "Страница удалена"; }</style></head>'
-        '<body><script>var lang = {"deleted": "Страница удалена"};</script></body></html>'
-    )
-    monkeypatch.setattr(
-        "server.core.auth_service.httpx.get",
-        lambda url, **kwargs: SimpleNamespace(status_code=200, text=script_bundle_html),
-    )
-    assert AuthService.fetch_vk_profile("@script_bundle_vk") == (None, None)
+    monkeypatch.setattr(httpx, "get", forbid_http)
+    monkeypatch.setattr(httpx, "request", forbid_http)
 
     r_cont = client.post(
         "/api/auth/web/continue",
-        json={"vk": "https://vk.com/script_bundle_vk", "access_code": BIO_PASSWORD},
+        json={"vk": "https://vk.com/manual_user", "access_code": BIO_PASSWORD},
     )
     assert r_cont.status_code == 200
     cont_data = r_cont.json()
-    assert cont_data["status"] == "needs_registration"
-    assert cont_data["action"] == "register"
-    assert cont_data["vk_handle"] == "@script_bundle_vk"
-    assert cont_data["first_name"] is None
-    assert cont_data["last_name"] is None
-
-    # Явный видимый текст удаления вне <script>/<style> и HTTP 404/410 по-прежнему дают 400
-    for bad_resp in (
-        SimpleNamespace(status_code=404, text="<html><title>404</title></html>"),
-        SimpleNamespace(status_code=410, text="<html><title>410</title></html>"),
-        SimpleNamespace(
-            status_code=200,
-            text=(
-                "<html><head><title>ВКонтакте | ВКонтакте</title></head>"
-                "<body><div>Страница удалена</div></body></html>"
-            ),
-        ),
-    ):
-        monkeypatch.setattr(
-            "server.core.auth_service.httpx.get",
-            lambda url, _r=bad_resp, **kwargs: _r,
-        )
-        r_bad = client.post(
-            "/api/auth/web/continue",
-            json={"vk": "@deleted_vk", "access_code": BIO_PASSWORD},
-        )
-        assert r_bad.status_code == 400
-        assert r_bad.json()["detail"] == "Страница ВКонтакте не найдена"
-
-
-def test_vk_continue_and_register_fallback_on_generic_title_and_network_error(
-    stage17_env, client: TestClient, monkeypatch: pytest.MonkeyPatch
-):
-    """При антибот-заглушке ВК и таймауте /web/continue отдаёт needs_registration и даёт ввести имя вручную."""
-    # 1. Антибот-заглушка «ВКонтакте | ВКонтакте» -> needs_registration с first_name=None, last_name=None
-    monkeypatch.setattr(
-        "server.core.auth_service.httpx.get",
-        lambda url, **kwargs: SimpleNamespace(
-            status_code=200,
-            text="<html><head><title>ВКонтакте | ВКонтакте</title></head></html>",
-        ),
-    )
-    r_stub = client.post(
-        "/api/auth/web/continue",
-        json={"vk": "https://vk.com/antibot_user", "access_code": BIO_PASSWORD},
-    )
-    assert r_stub.status_code == 200
-    stub_data = r_stub.json()
-    assert stub_data["status"] == "needs_registration"
-    assert stub_data["action"] == "register"
-    assert stub_data["vk_handle"] == "@antibot_user"
-    assert stub_data["first_name"] is None
-    assert stub_data["last_name"] is None
-
-    # 2. Сетевая ошибка httpx.HTTPError -> needs_registration и успешное завершение регистрации вручную
-    def fake_net_error(url: str, **kwargs):
-        raise httpx.RequestError("network down")
-
-    monkeypatch.setattr("server.core.auth_service.httpx.get", fake_net_error)
-    r_err = client.post(
-        "/api/auth/web/continue",
-        json={"vk": "@manual_user", "access_code": BIO_PASSWORD},
-    )
-    assert r_err.status_code == 200
-    err_data = r_err.json()
-    assert err_data["status"] == "needs_registration"
-    assert err_data["first_name"] is None
-    assert err_data["last_name"] is None
+    assert cont_data == {
+        "status": "needs_registration",
+        "action": "register",
+        "role": "biologist",
+        "vk_handle": "@manual_user",
+        "vk_url": "https://vk.com/manual_user",
+        "login": None,
+        "first_name": None,
+        "last_name": None,
+    }
 
     r_reg = client.post(
         "/api/auth/web/register/complete",
@@ -698,18 +555,101 @@ def test_vk_continue_and_register_fallback_on_generic_title_and_network_error(
     assert "gv_session" in client.cookies
 
 
+def test_web_continue_and_register_without_contact(stage17_env, client: TestClient):
+    """/web/continue без vk возвращает needs_registration без сжигания инвайта, регистрация создаёт web:<uuid>."""
+    session_factory, _, _ = stage17_env
+    with session_factory() as db:
+        dev = User(
+            client_type="cli",
+            external_id="dev_nocontact",
+            login="Dev NoContact",
+            role="developer",
+            is_active=True,
+        )
+        db.add(dev)
+        db.flush()
+        inv = InviteCode(
+            code="NOCNT1",
+            role="biologist",
+            created_by_user_id=dev.id,
+            expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        )
+        db.add(inv)
+        db.commit()
+
+    # Неверный код без vk -> 401
+    r_bad = client.post(
+        "/api/auth/web/continue",
+        json={"access_code": "WRONG"},
+    )
+    assert r_bad.status_code == 401
+
+    # /web/continue без vk и с пустым vk -> needs_registration, инвайт не сжигается
+    for payload in (
+        {"access_code": "NOCNT1"},
+        {"vk": "", "access_code": "NOCNT1"},
+        {"vk": "   ", "access_code": "NOCNT1"},
+    ):
+        r_cont = client.post("/api/auth/web/continue", json=payload)
+        assert r_cont.status_code == 200
+        assert r_cont.json() == {
+            "status": "needs_registration",
+            "action": "register",
+            "role": "biologist",
+            "vk_handle": None,
+            "vk_url": None,
+            "login": None,
+            "first_name": None,
+            "last_name": None,
+        }
+
+    with session_factory() as db:
+        inv_db = db.query(InviteCode).filter(InviteCode.code == "NOCNT1").first()
+        assert inv_db is not None
+        assert inv_db.used_at is None
+
+    # Регистрация с пустым vk и без telegram создаёт пользователя web:<uuid> и сжигает инвайт
+    r_reg = client.post(
+        "/api/auth/web/register/complete",
+        json={
+            "vk": "",
+            "first_name": "Аноним",
+            "last_name": "Биолог",
+            "access_code": "NOCNT1",
+        },
+    )
+    assert r_reg.status_code == 200
+    reg_data = r_reg.json()
+    assert reg_data["role"] == "biologist"
+    assert reg_data["login"] == "Аноним Биолог"
+    assert reg_data["vk_handle"] is None
+    assert reg_data["vk_url"] is None
+    assert "gv_session" in client.cookies
+
+    with session_factory() as db:
+        inv_db = db.query(InviteCode).filter(InviteCode.code == "NOCNT1").first()
+        assert inv_db.used_at is not None
+        u_db = (
+            db.query(User)
+            .filter(User.client_type == "web", User.login == "Аноним Биолог")
+            .first()
+        )
+        assert u_db is not None
+        assert u_db.external_id.startswith("web:")
+        uuid.UUID(u_db.external_id.removeprefix("web:"))
+
+    r_me = client.get("/api/auth/web/me")
+    assert r_me.status_code == 200
+    assert r_me.json()["authenticated"] is True
+    assert r_me.json()["vk_handle"] is None
+    assert r_me.json()["vk_url"] is None
+
+
 def test_unified_vk_continue_register_login_and_bot_telegram_url(
-    stage17_env, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    stage17_env, client: TestClient
 ):
     """Единый сценарий ВК (continue -> register/complete -> login), bio-pass, инвайты, 409 и TG-бот."""
     session_factory, _, _ = stage17_env
-
-    # Мокаем запрос в ВК
-    monkeypatch.setattr(
-        AuthService,
-        "fetch_vk_profile",
-        staticmethod(lambda vk_handle: ("Мария", "Зелёная")),
-    )
 
     # Создаём dev и одноразовый инвайт, а также сессию TG-бота
     with session_factory() as db:
@@ -778,8 +718,8 @@ def test_unified_vk_continue_register_login_and_bot_telegram_url(
         "vk_handle": "@maria_green",
         "vk_url": "https://vk.com/maria_green",
         "login": None,
-        "first_name": "Мария",
-        "last_name": "Зелёная",
+        "first_name": None,
+        "last_name": None,
     }
     with session_factory() as db:
         inv_db = db.query(InviteCode).filter(InviteCode.code == "VKINV1").first()

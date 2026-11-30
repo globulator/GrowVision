@@ -455,6 +455,8 @@ def test_web_ui_stage11_3_markup_order_and_scripts(client: TestClient):
     idx_culture = grid_html.index('id="unit-editor-culture"')
     idx_light_card = grid_html.index('id="unit-editor-light-card"')
     idx_flash_card = grid_html.index('id="unit-editor-flash-card"')
+    idx_light_pin = grid_html.index('id="unit-editor-light-pin"')
+    idx_flash_pin = grid_html.index('id="unit-editor-flash-pin"')
     idx_interval = grid_html.index('id="unit-editor-interval"')
     idx_camera = grid_html.index('id="unit-editor-camera"')
     assert (
@@ -462,6 +464,8 @@ def test_web_ui_stage11_3_markup_order_and_scripts(client: TestClient):
         < idx_culture
         < idx_light_card
         < idx_flash_card
+        < idx_light_pin
+        < idx_flash_pin
         < idx_interval
         < idx_camera
     )

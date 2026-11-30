@@ -93,6 +93,10 @@ def test_shared_pins_and_hex_utilities():
     assert parse_gpio_pins(53) == [53]
     assert parse_gpio_pins("17") == [17]
     assert parse_gpio_pins(" 17 , 27 , 22 ") == [17, 27, 22]
+    assert parse_gpio_pins("17 27 22") == [17, 27, 22]
+    assert parse_gpio_pins("17, 27  22") == [17, 27, 22]
+    assert parse_gpio_pins("17;27 22") == [17, 27, 22]
+    assert parse_gpio_pins("17; 27 22") == [17, 27, 22]
     assert format_gpio_pins([17]) == 17
     assert format_gpio_pins([17, 27, 22]) == "17,27,22"
 
@@ -102,12 +106,15 @@ def test_shared_pins_and_hex_utilities():
         -1,
         54,
         "",
+        "-1",
+        "17,-2,22",
         "17,",
         "17,27",
         "17,27,22,5",
         "17,abc,22",
         "17,54,22",
         "17,17,22",
+        "54",
         [1, 2],
         [1, 1, 2],
     ):

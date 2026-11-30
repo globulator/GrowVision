@@ -17,7 +17,7 @@ from server.api.deps import (
 )
 from server.api.edge import get_media_dir
 from server.config import get_settings
-from server.core.area import calculate_area_display
+from server.core.area import calculate_capture_area_display
 from server.core.rgb import resolve_capture_display_rel_path
 from server.db.models import Camera, Capture, Installation, User
 from shared.logger import get_logger
@@ -132,15 +132,10 @@ def get_timelapse_frames(
             _avg_non_null([m.height_mm for m in measurements], 1) if has_aruco else None
         )
 
-        meas = next(
-            (m for m in measurements if m.plant_index == 0),
-            None,
-        )
-        area_display = calculate_area_display(
-            meas.area_px if meas else None,
+        area_display = calculate_capture_area_display(
+            measurements,
             cap.aruco_area_px,
             inst.aruco_size_mm,
-            area_cm2=meas.area_cm2 if meas else None,
         )
         frames.append(
             {

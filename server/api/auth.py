@@ -218,8 +218,8 @@ def auth_web_continue(
     response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> WebContinueResponse:
-    """Шаг 1 единого входа/регистрации Web через ВКонтакте и код доступа."""
-    allowed, retry_after = login_limiter.is_allowed("web", body.vk)
+    """Шаг 1 единого входа/регистрации Web по коду доступа и (опционально) ВКонтакте."""
+    allowed, retry_after = login_limiter.is_allowed("web", body.vk or "__no_contact__")
     if not allowed:
         response.headers["Retry-After"] = str(retry_after)
         raise HTTPException(
