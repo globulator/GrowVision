@@ -267,12 +267,6 @@ class AuthService:
             return None, None
 
         body = resp.text or ""
-        lower_body = body.lower()
-        if any(marker in lower_body for marker in _VK_DELETED_MARKERS):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Страница ВКонтакте не найдена",
-            )
 
         raw_title: str | None = None
         og_match = re.search(
@@ -293,17 +287,34 @@ class AuthService:
             if title_match:
                 raw_title = title_match.group(1)
 
-        if raw_title is None:
-            return None, None
+        if raw_title is not None:
+            cleaned = html.unescape(raw_title).strip()
+            cleaned = re.sub(
+                r"\s*[|\-—]\s*(ВКонтакте|VK)\s*$", "", cleaned, flags=re.IGNORECASE
+            ).strip()
+            lower_cleaned = cleaned.lower()
+            if any(marker in lower_cleaned for marker in _VK_DELETED_MARKERS):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Страница ВКонтакте не найдена",
+                )
+            if cleaned and lower_cleaned not in _VK_GENERIC_TITLES:
+                return _split_full_name(cleaned)
 
-        cleaned = html.unescape(raw_title).strip()
-        cleaned = re.sub(
-            r"\s*[|\-—]\s*(ВКонтакте|VK)\s*$", "", cleaned, flags=re.IGNORECASE
-        ).strip()
-        if not cleaned or cleaned.lower() in _VK_GENERIC_TITLES:
-            return None, None
+        # Проверяем маркеры удаления только по видимому тексту (без script/style бандлов).
+        visible_body = re.sub(
+            r"<(script|style)\b[^>]*>.*?</\1>",
+            " ",
+            body,
+            flags=re.IGNORECASE | re.DOTALL,
+        ).lower()
+        if any(marker in visible_body for marker in _VK_DELETED_MARKERS):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Страница ВКонтакте не найдена",
+            )
 
-        return _split_full_name(cleaned)
+        return None, None
 
     @classmethod
     def build_me_response(cls, user: User, db: Session) -> MeResponse:
