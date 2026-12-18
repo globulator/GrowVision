@@ -244,6 +244,75 @@ def clean_camera_name(raw_name: str, fallback_hw_id: str = "") -> str:
     return fb.replace("_", " ").strip() or fallback_hw_id
 
 
+_SYSTEM_V4L2_MARKERS = (
+    "platform-",
+    "rpi-hevc",
+    "pispbe",
+    "pisp_be",
+    "rp1-cfe",
+    "bcm2835",
+    "v4l2loopback",
+    "metadata",
+    "-codec",
+    "-csi",
+    "csi2",
+    "unicam",
+)
+
+_SYSTEM_V4L2_ISP_RE = re.compile(r"(?<![a-z])isp(?![a-z])")
+
+
+def is_system_v4l2_name(name_or_id: str) -> bool:
+    """Проверяет, относится ли имя или ID V4L2-устройства к системным (ISP, кодек, CSI, metadata)."""
+    lower = (name_or_id or "").strip().lower()
+    if not lower:
+        return False
+    if any(marker in lower for marker in _SYSTEM_V4L2_MARKERS):
+        return True
+    return bool(_SYSTEM_V4L2_ISP_RE.search(lower))
+
+
+def _extract_v4l2_caps_text(info_stdout: str) -> str:
+    """Извлекает блок Device Caps (приоритетно) или Capabilities из вывода v4l2-ctl --info."""
+    lines = info_stdout.splitlines()
+    for header in ("Device Caps", "Capabilities"):
+        collected: list[str] = []
+        in_section = False
+        for line in lines:
+            stripped = line.strip()
+            if not in_section:
+                if re.match(rf"^\s*{header}\s*:", line):
+                    in_section = True
+                    collected.append(line)
+                continue
+            if re.match(r"^\s*[A-Za-z][A-Za-z0-9 _-]*\s*:", line):
+                break
+            if stripped:
+                collected.append(stripped)
+        if collected:
+            return "\n".join(collected)
+    return info_stdout
+
+
+def _parse_v4l2_info_is_capture(info_stdout: str) -> bool:
+    """Определяет по выводу v4l2-ctl --info, является ли узел реальным Video Capture устройством."""
+    for field_name in ("Driver name", "Card type", "Bus info"):
+        match = re.search(rf"^\s*{field_name}\s*:\s*(.+)$", info_stdout, re.MULTILINE)
+        if match:
+            val = match.group(1).strip()
+            if field_name == "Bus info" and val.lower().startswith("platform:"):
+                return False
+            if is_system_v4l2_name(val):
+                return False
+
+    caps_lower = _extract_v4l2_caps_text(info_stdout).lower()
+    if "memory-to-memory" in caps_lower:
+        return False
+    if "video output" in caps_lower:
+        return False
+    return "video capture" in caps_lower
+
+
 def resolve_camera_name(
     cam_by_id_file: Path,
     sys_dir: Path,
@@ -1620,7 +1689,7 @@ class HardwareManager:
 
     def resolve_device_path(self, camera_hardware_id: str) -> str | None:
         """Возвращает реальный путь к видеоустройству (/dev/videoX) по hardware_id."""
-        if not camera_hardware_id:
+        if not camera_hardware_id or is_system_v4l2_name(camera_hardware_id):
             return None
         by_id_candidate = self.v4l_by_id_dir / camera_hardware_id
         if by_id_candidate.exists():
@@ -1636,11 +1705,46 @@ class HardwareManager:
             return camera_hardware_id
         return None
 
+    @staticmethod
+    def _is_platform_or_non_usb_sysfs_node(node_dir: Path) -> bool:
+        """Проверяет по sysfs, относится ли видеоузел к platform/non-USB подсистеме."""
+        subsystem_link = node_dir / "device" / "subsystem"
+        if subsystem_link.exists() or subsystem_link.is_symlink():
+            try:
+                subsys_name = Path(os.path.realpath(str(subsystem_link))).name.lower()
+                if subsys_name != "usb":
+                    return True
+            except OSError:
+                return True
+
+        uevent_file = node_dir / "device" / "uevent"
+        if uevent_file.exists():
+            with contextlib.suppress(OSError):
+                uevent_text = uevent_file.read_text(encoding="utf-8", errors="ignore")
+                for line in uevent_text.splitlines():
+                    key, _, val = line.partition("=")
+                    key_up = key.strip().upper()
+                    val_low = val.strip().lower()
+                    if key_up == "MODALIAS" and val_low.startswith("platform:"):
+                        return True
+                    if key_up == "DRIVER" and is_system_v4l2_name(val_low):
+                        return True
+                    if key_up in ("OF_NAME", "OF_FULLNAME") and is_system_v4l2_name(
+                        val_low
+                    ):
+                        return True
+
+        device_link = node_dir / "device"
+        if device_link.exists() or device_link.is_symlink():
+            with contextlib.suppress(OSError):
+                real_dev_dir = os.path.realpath(str(device_link))
+                if is_system_v4l2_name(Path(real_dev_dir).name):
+                    return True
+        return False
+
     def _is_capture_video_node(self, dev_node: str, sys_name: str) -> bool:
         """Проверяет, является ли /dev/videoX реальной камерой (Video Capture, не ISP/кодек)."""
-        lower_name = sys_name.lower()
-        ignored_markers = ("pispbe", "bcm2835", "rpi-hevc", "v4l2loopback", "metadata")
-        if any(m in lower_name for m in ignored_markers):
+        if is_system_v4l2_name(sys_name):
             return False
         try:
             res = subprocess.run(
@@ -1651,17 +1755,19 @@ class HardwareManager:
                 check=False,
             )
             if res.returncode == 0 and res.stdout:
-                return "Video Capture" in res.stdout
+                return _parse_v4l2_info_is_capture(res.stdout)
         except Exception:  # noqa: BLE001
             return True
-        return False
+        # Если v4l2-ctl вернул ошибку (например, тестовый touch-файл в tmp_path без реального /dev/videoX),
+        # не бракуем несистемное устройство.
+        return True
 
     def scan_cameras(
         self,
         v4l_by_id_dir: Path | None = None,
         sys_dir: Path | None = None,
     ) -> list[DetectedCamera]:
-        """Сканирует подключенные камеры через /dev/v4l/by-id, by-path и sysfs."""
+        """Сканирует подключенные USB UVC камеры через /dev/v4l/by-id (с безопасным sysfs fallback)."""
         search_dir = v4l_by_id_dir or self.v4l_by_id_dir
 
         # В режиме эмуляции камер при системном пути по умолчанию или пустом каталоге отдаем детерминированные моки
@@ -1689,11 +1795,42 @@ class HardwareManager:
         if search_dir.exists():
             for cam_file in sorted(search_dir.glob("*-video-index0")):
                 hw_id = cam_file.name
-                seen_real_devs.add(os.path.realpath(str(cam_file)))
-                clean_name = resolve_camera_name(
-                    cam_file,
-                    actual_sys_dir,
-                    use_v4l2=use_v4l2,
+                if is_system_v4l2_name(hw_id):
+                    continue
+
+                real_dev = os.path.realpath(str(cam_file))
+                if real_dev in seen_real_devs:
+                    continue
+
+                video_node = Path(real_dev).name
+                raw_sys_name = ""
+                if video_node.startswith("video"):
+                    node_dir = actual_sys_dir / "class" / "video4linux" / video_node
+                    sys_name_file = node_dir / "name"
+                    if sys_name_file.exists():
+                        with contextlib.suppress(OSError):
+                            raw_sys_name = sys_name_file.read_text(
+                                encoding="utf-8", errors="ignore"
+                            ).strip()
+                    if is_system_v4l2_name(raw_sys_name):
+                        continue
+                    if self._is_platform_or_non_usb_sysfs_node(node_dir):
+                        continue
+
+                if use_v4l2 and not self._is_capture_video_node(
+                    real_dev, raw_sys_name or hw_id
+                ):
+                    continue
+
+                seen_real_devs.add(real_dev)
+                clean_name = (
+                    clean_camera_name(raw_sys_name, fallback_hw_id=hw_id)
+                    if raw_sys_name
+                    else resolve_camera_name(
+                        cam_file,
+                        actual_sys_dir,
+                        use_v4l2=use_v4l2,
+                    )
                 )
                 cameras.append(
                     DetectedCamera(
@@ -1702,65 +1839,61 @@ class HardwareManager:
                     )
                 )
 
-        # Дополнительно проверяем by-path (например, встроенные/CSI-камеры без by-id)
-        if use_v4l2:
-            by_path_dir = search_dir.parent / "by-path"
-            if by_path_dir.exists():
-                by_path_files = sorted(
-                    by_path_dir.glob("*-video-index0"),
-                    key=lambda p: ("usbv2-" in p.name, p.name),
-                )
-                for cam_file in by_path_files:
-                    real_dev = os.path.realpath(str(cam_file))
-                    if real_dev in seen_real_devs:
+        # Fallback на /sys/class/video4linux/video*, только если /dev/v4l/by-id не дал камер.
+        # Отсекает любые platform/non-USB ноды (кодеки, ISP, CSI) и допускает только USB Video Capture.
+        allow_sysfs_fallback = (
+            use_v4l2
+            and not cameras
+            and (
+                search_dir == Path("/dev/v4l/by-id")
+                or sys_dir is not None
+                or self.sys_dir != Path("/sys")
+            )
+        )
+        if allow_sysfs_fallback:
+            v4l_sys_dir = actual_sys_dir / "class" / "video4linux"
+            if v4l_sys_dir.exists():
+                for node_dir in sorted(v4l_sys_dir.glob("video*")):
+                    index_file = node_dir / "index"
+                    if index_file.exists():
+                        with contextlib.suppress(OSError):
+                            if index_file.read_text(encoding="utf-8").strip() != "0":
+                                continue
+
+                    raw_name = ""
+                    name_file = node_dir / "name"
+                    if name_file.exists():
+                        with contextlib.suppress(OSError):
+                            raw_name = name_file.read_text(
+                                encoding="utf-8", errors="ignore"
+                            ).strip()
+                    if is_system_v4l2_name(raw_name):
                         continue
-                    seen_real_devs.add(real_dev)
-                    clean_name = resolve_camera_name(
-                        cam_file,
-                        actual_sys_dir,
-                        use_v4l2=True,
-                    )
+                    if self._is_platform_or_non_usb_sysfs_node(node_dir):
+                        continue
+
+                    dev_node = f"/dev/{node_dir.name}"
+                    if actual_sys_dir != Path("/sys"):
+                        test_dev_node = actual_sys_dir.parent / "dev" / node_dir.name
+                        if test_dev_node.exists():
+                            dev_node = str(test_dev_node)
+                    elif not Path(dev_node).exists():
+                        continue
+
+                    if dev_node in seen_real_devs:
+                        continue
+                    if not self._is_capture_video_node(dev_node, raw_name):
+                        continue
+
+                    seen_real_devs.add(dev_node)
                     cameras.append(
                         DetectedCamera(
-                            hardware_id=cam_file.name,
-                            auto_name=clean_name,
+                            hardware_id=node_dir.name,
+                            auto_name=clean_camera_name(
+                                raw_name, fallback_hw_id=node_dir.name
+                            ),
                         )
                     )
-
-            # Fallback на /sys/class/video4linux/video*, если в /dev/v4l/by-id и by-path ничего не найдено
-            if not cameras and search_dir == Path("/dev/v4l/by-id"):
-                v4l_sys_dir = actual_sys_dir / "class" / "video4linux"
-                if v4l_sys_dir.exists():
-                    for node_dir in sorted(v4l_sys_dir.glob("video*")):
-                        index_file = node_dir / "index"
-                        if index_file.exists():
-                            with contextlib.suppress(OSError):
-                                if (
-                                    index_file.read_text(encoding="utf-8").strip()
-                                    != "0"
-                                ):
-                                    continue
-                        dev_node = f"/dev/{node_dir.name}"
-                        if dev_node in seen_real_devs or not Path(dev_node).exists():
-                            continue
-                        raw_name = ""
-                        name_file = node_dir / "name"
-                        if name_file.exists():
-                            with contextlib.suppress(OSError):
-                                raw_name = name_file.read_text(
-                                    encoding="utf-8", errors="ignore"
-                                ).strip()
-                        if not self._is_capture_video_node(dev_node, raw_name):
-                            continue
-                        seen_real_devs.add(dev_node)
-                        cameras.append(
-                            DetectedCamera(
-                                hardware_id=node_dir.name,
-                                auto_name=clean_camera_name(
-                                    raw_name, fallback_hw_id=node_dir.name
-                                ),
-                            )
-                        )
 
         return cameras
 

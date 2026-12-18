@@ -4,13 +4,18 @@ pydantic>=2.0.0
 python-dotenv>=1.0.0
 psutil>=5.9.0
 pillow>=10.0.0
+numpy>=1.26.0
 onnxruntime>=1.16.0  # CPU inference for x86_64 and ARM64 Raspberry Pi 5
+
+# Computer Vision
+opencv-python-headless>=4.8.0
 
 # Testing
 pytest>=8.0.0
 pytest-asyncio>=0.23.0
 
-# Hardware & Computer Vision dependencies for Raspberry Pi:
-# opencv-python-headless>=4.8.0
+# RPi-специфичные GPIO-зависимости: импортируются внутри RpiGpioBackend при HARDWARE_MODE=rpi
+# и устанавливаются на Raspberry Pi через apt (python3-gpiozero, python3-lgpio) + --system-site-packages,
+# чтобы на ПК и в тестах edge_agent/.venv не требовались и lgpio не ломал сборку без liblgpio-dev.
 # gpiozero>=2.0
 # lgpio>=0.2.2
