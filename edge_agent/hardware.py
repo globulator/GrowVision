@@ -4,6 +4,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -584,6 +585,156 @@ class MockGpioBackend(GpioBackend):
         """Очищает mock-словари состояний пинов и ШИМ."""
         self._mock_pins.clear()
         self._mock_pwm.clear()
+
+
+_LIBCAMERA_ID_RE = re.compile(r"^libcamera-(\d+)(?:-([a-z0-9_]+))?$", re.IGNORECASE)
+_LIBCAMERA_LIST_LINE_RE = re.compile(
+    r"^\s*(\d+)\s*:\s*([A-Za-z0-9_]+)\s*\[(\d+)x(\d+)[^\]]*\](?:\s*\(([^)]+)\))?"
+)
+_LIBCAMERA_MODE_SIZE_RE = re.compile(r"\b(\d{3,5})x(\d{3,5})\b")
+_LIBCAMERA_LOCK = threading.Lock()
+_LAST_LIBCAMERA_ENTRIES: list[dict[str, Any]] = []
+
+
+def is_libcamera_id(camera_hardware_id: str) -> bool:
+    """Проверяет, относится ли hardware_id к CSI-камере libcamera/rpicam."""
+    return bool(_LIBCAMERA_ID_RE.match((camera_hardware_id or "").strip()))
+
+
+def parse_libcamera_camera_index(camera_hardware_id: str) -> int | None:
+    """Извлекает индекс CSI-камеры из hardware_id вида 'libcamera-0-imx708'."""
+    match = _LIBCAMERA_ID_RE.match((camera_hardware_id or "").strip())
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def find_rpicam_binary(preferred: str, fallback: str) -> str | None:
+    """Находит утилиту rpicam-* (или совместимый псевдоним libcamera-*)."""
+    return shutil.which(preferred) or shutil.which(fallback)
+
+
+def parse_libcamera_list_output(output: str) -> list[dict[str, Any]]:
+    """Парсит вывод 'rpicam-hello --list-cameras', исключая USB/uvcvideo и crop-размеры."""
+    entries: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+
+    for raw_line in (output or "").splitlines():
+        match = _LIBCAMERA_LIST_LINE_RE.match(raw_line)
+        if match:
+            idx = int(match.group(1))
+            sensor = match.group(2).strip()
+            max_w = int(match.group(3))
+            max_h = int(match.group(4))
+            device_path = (match.group(5) or "").strip()
+            path_low = device_path.lower()
+            sensor_low = sensor.lower()
+            if "usb@" in path_low or "uvc" in path_low or "uvc" in sensor_low:
+                current = None
+                continue
+            current = {
+                "index": idx,
+                "sensor": sensor,
+                "hardware_id": f"libcamera-{idx}-{sensor_low}",
+                "auto_name": f"RPi CSI {sensor} (cam {idx})",
+                "max_width": max_w,
+                "max_height": max_h,
+                "device_path": device_path,
+                "modes": [],
+            }
+            entries.append(current)
+            continue
+
+        if current is not None:
+            stripped = raw_line.strip()
+            if stripped.startswith("Modes:") or (
+                raw_line.startswith(" ") and "fps" in stripped.lower()
+            ):
+                # Вырезаем содержимое [...] чтобы не захватить размер crop-окна
+                line_no_brackets = re.sub(r"\[[^\]]*\]", "", stripped)
+                for size_match in _LIBCAMERA_MODE_SIZE_RE.finditer(line_no_brackets):
+                    res_str = f"{int(size_match.group(1))}x{int(size_match.group(2))}"
+                    if res_str not in current["modes"]:
+                        current["modes"].append(res_str)
+    return entries
+
+
+def _pick_libcamera_capture_size(entry: dict[str, Any]) -> tuple[int, int]:
+    """Выбирает нативный режим (максимальный не выше 2560 по ширине для полного FoV без лишних 12 МП)."""
+    parsed: list[tuple[int, int]] = []
+    for res_str in entry.get("modes") or []:
+        if "x" in res_str:
+            w_s, h_s = res_str.split("x", 1)
+            if w_s.isdigit() and h_s.isdigit():
+                parsed.append((int(w_s), int(h_s)))
+    if not parsed:
+        return int(entry["max_width"]), int(entry["max_height"])
+    capped = [(w, h) for (w, h) in parsed if w <= 2560]
+    pool = capped if capped else parsed
+    return max(pool, key=lambda wh: wh[0] * wh[1])
+
+
+def scan_libcamera_cameras() -> list[dict[str, Any]]:
+    """Опрашивает CSI-камеры через rpicam-hello --list-cameras (fallback: libcamera-hello)."""
+    bin_path = find_rpicam_binary("rpicam-hello", "libcamera-hello")
+    if not bin_path:
+        return []
+    if not _LIBCAMERA_LOCK.acquire(blocking=False):
+        return list(_LAST_LIBCAMERA_ENTRIES)
+    try:
+        try:
+            res = subprocess.run(
+                [bin_path, "--list-cameras"],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[CAM] Не удалось запустить {bin_path} --list-cameras: {exc}")
+            return list(_LAST_LIBCAMERA_ENTRIES)
+
+        combined = "\n".join(part for part in (res.stdout, res.stderr) if part)
+        if not combined.strip() or "no cameras available" in combined.lower():
+            if res.returncode == 0 or "no cameras available" in combined.lower():
+                _LAST_LIBCAMERA_ENTRIES.clear()
+            return []
+        entries = parse_libcamera_list_output(combined)
+        if res.returncode == 0:
+            _LAST_LIBCAMERA_ENTRIES[:] = entries
+        return entries
+    finally:
+        _LIBCAMERA_LOCK.release()
+
+
+def probe_libcamera_capabilities(camera_hardware_id: str) -> CameraProfile:
+    """Формирует CameraProfile для CSI-камеры по данным rpicam-hello --list-cameras."""
+    idx = parse_libcamera_camera_index(camera_hardware_id)
+    entries = scan_libcamera_cameras()
+    entry = next(
+        (
+            e
+            for e in entries
+            if e["hardware_id"].lower() == camera_hardware_id.lower()
+            or (idx is not None and e["index"] == idx)
+        ),
+        None,
+    )
+    if not entry:
+        return CameraProfile(hardware_id=camera_hardware_id, pixel_format="CSI-JPG")
+
+    max_w, max_h = _pick_libcamera_capture_size(entry)
+    modes = list(entry.get("modes") or [])
+    if f"{max_w}x{max_h}" not in modes:
+        modes.append(f"{max_w}x{max_h}")
+    return CameraProfile(
+        hardware_id=camera_hardware_id,
+        max_width=max_w,
+        max_height=max_h,
+        pixel_format="CSI-JPG",
+        has_autofocus="imx708" in entry["sensor"].lower(),
+        formats_summary=[{"format": "JPG", "resolutions": modes}],
+    )
 
 
 class HardwareManager:
@@ -1895,6 +2046,23 @@ class HardwareManager:
                         )
                     )
 
+        is_default_scan = (
+            use_v4l2
+            and Path(search_dir) == Path("/dev/v4l/by-id")
+            and Path(actual_sys_dir) == Path("/sys")
+        )
+        if is_default_scan:
+            existing_ids = {c.hardware_id for c in cameras}
+            for entry in scan_libcamera_cameras():
+                if entry["hardware_id"] not in existing_ids:
+                    cameras.append(
+                        DetectedCamera(
+                            hardware_id=entry["hardware_id"],
+                            auto_name=entry["auto_name"],
+                        )
+                    )
+                    existing_ids.add(entry["hardware_id"])
+
         return cameras
 
     def get_camera_profile(
@@ -1927,6 +2095,11 @@ class HardwareManager:
             self._camera_profiles[camera_hardware_id] = profile
             return profile
 
+        if is_libcamera_id(camera_hardware_id):
+            profile = probe_libcamera_capabilities(camera_hardware_id)
+            self._camera_profiles[camera_hardware_id] = profile
+            return profile
+
         # Реальная камера (режим rpi или гибридный режим mock_cameras=False):
         real_dev_path = self.resolve_device_path(camera_hardware_id)
         if not real_dev_path:
@@ -1953,6 +2126,96 @@ class HardwareManager:
         )
         return profile
 
+    def _capture_libcamera_frame(
+        self,
+        camera_hardware_id: str,
+        timeout_ms: int = 800,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> bytes:
+        """Захватывает один JPEG-кадр с CSI-камеры через rpicam-still (fallback: libcamera-still)."""
+        cam_index = parse_libcamera_camera_index(camera_hardware_id)
+        if cam_index is None:
+            raise RuntimeError(
+                f"Некорректный идентификатор libcamera-камеры: '{camera_hardware_id}'"
+            )
+        bin_path = find_rpicam_binary("rpicam-still", "libcamera-still")
+        if not bin_path:
+            raise RuntimeError(
+                "Для работы CSI-камеры необходима утилита rpicam-still (или libcamera-still)."
+            )
+
+        if width is None or height is None:
+            profile = self.get_camera_profile(camera_hardware_id)
+            width = width or profile.max_width
+            height = height or profile.max_height
+
+        start_ts = time.time()
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+
+            cmd = [
+                bin_path,
+                "-n",
+                "--camera",
+                str(cam_index),
+                "-t",
+                str(max(100, int(timeout_ms))),
+                "--width",
+                str(int(width)),
+                "--height",
+                str(int(height)),
+                "-o",
+                str(tmp_path),
+            ]
+            with _LIBCAMERA_LOCK:
+                res = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=15.0,
+                    check=False,
+                )
+            if (
+                res.returncode != 0
+                or not tmp_path.exists()
+                or tmp_path.stat().st_size == 0
+            ):
+                err_tail = (res.stderr or res.stdout or "").strip()[-400:]
+                raise RuntimeError(
+                    f"Ошибка захвата CSI-камеры {camera_hardware_id} ({bin_path}, код {res.returncode}): {err_tail}"
+                )
+            jpeg_bytes = tmp_path.read_bytes()
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
+
+        elapsed = time.time() - start_ts
+        actual_w, actual_h = int(width), int(height)
+        luma = 0.0
+        try:
+            import cv2  # type: ignore
+            import numpy as np  # type: ignore
+
+            arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if frame is not None:
+                actual_h, actual_w = frame.shape[:2]
+                luma = float(np.mean(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                f"[SNAP] Не удалось декодировать метаданные CSI-кадра {camera_hardware_id}: {exc}"
+            )
+
+        logger.info(
+            f"[SNAP] Камера: {camera_hardware_id}, Разрешение: {actual_w}x{actual_h}, "
+            f"Кодек: CSI-JPG, Luma: {luma:.1f}, Время: {elapsed:.2f} с"
+        )
+        return jpeg_bytes
+
     def capture_frame(
         self,
         camera_hardware_id: str,
@@ -1971,6 +2234,9 @@ class HardwareManager:
             )
             self._mock_frame_counter += 1
             return frame
+
+        if is_libcamera_id(camera_hardware_id):
+            return self._capture_libcamera_frame(camera_hardware_id)
 
         # Реальная камера (rpi или гибридный режим mock_cameras=False): строгая проверка OpenCV
         try:
