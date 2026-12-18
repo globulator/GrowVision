@@ -44,7 +44,11 @@ ffmpeg -encoders 2>/dev/null | grep libx264
 
 Сервер принимает HTTP-запросы на порту 8000 от Raspberry Pi (Edge API) и пользователей (веб-плеер, CLI, внешние интеграции):
 
+> [!WARNING]
+> Перед включением `ufw` обязательно разрешите входящие подключения по SSH (`22/tcp`), иначе при удалённом подключении вы заблокируете себе доступ к серверу.
+
 ```bash
+sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 8000/tcp comment 'GrowVision Server'
 sudo ufw enable
 sudo ufw status
@@ -57,7 +61,7 @@ sudo ufw status
 1. Клонируйте репозиторий проекта в домашнюю директорию или в `/opt/GrowVision`:
 ```bash
 cd /opt
-sudo git clone https://github.com/growvision/GrowVision.git
+sudo git clone https://github.com/globulator/GrowVision.git
 sudo chown -R $USER:$USER /opt/GrowVision
 cd /opt/GrowVision
 ```
@@ -114,6 +118,26 @@ DEVELOPER_PASSWORD=secret_developer_password
 VIDEO_MAX_FPS=10
 VIDEO_MIN_DURATION_SEC=2
 ```
+
+#### Настройка паролей разработчика и биолога (`DEVELOPER_PASSWORD` и `BIOLOGIST_PASSWORD`)
+
+Задать или сменить пароли ролей можно несколькими способами:
+
+- **Во время установки `./install.sh`** (профили `1`/`full` и `2`/`server`): мастер интерактивно предложит для каждого пароля задать его вручную (скрытый ввод с подтверждением) или сгенерировать автоматически с однократным выводом в итоговой сводке. Если в `server/.env` пароль уже задан, мастер спросит подтверждение перед заменой.
+- **Быстрая смена на уже развёрнутом сервере (`--set-passwords`)** без пересоздания `.venv` и изменения остальных ключей:
+  ```bash
+  ./install.sh --set-passwords
+  ```
+- **Неинтерактивно через stdin** (пароль не попадает в историю команд shell):
+  ```bash
+  printf '%s\n' 'ВашНадёжныйПароль' | ./install.sh --set-passwords --developer-password-stdin
+  printf '%s\n' 'ПарольБиолога' | ./install.sh --set-passwords --biologist-password-stdin
+  ```
+  Также поддерживаются флаги `--developer-password` / `--biologist-password` и переменные окружения `DEVELOPER_PASSWORD` / `BIOLOGIST_PASSWORD` (в режиме `--non-interactive` незаданные пароли генерируются автоматически и выводятся один раз в сводке).
+- **Вручную в `server/.env`**: отредактируйте `DEVELOPER_PASSWORD` и `BIOLOGIST_PASSWORD` в `server/.env` (права доступа `0600`), после чего обязательно перезапустите службу сервера, чтобы новые значения вступили в силу:
+  ```bash
+  sudo systemctl restart growvision-server.service
+  ```
 
 ### 4.2. Конфигурация Telegram-бота (`clients/telegram_bot/.env`)
 

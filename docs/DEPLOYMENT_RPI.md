@@ -22,7 +22,7 @@
   > При установке на Raspberry Pi 3 Model B (1 ГБ RAM) рекомендуется использовать **Raspberry Pi OS Lite** (без графической оболочки Desktop), настроить zram-swap (`sudo apt install -y zram-tools`) и следить за потреблением оперативной памяти при инференсе нейросети.
 - **Поддерживаемые камеры**:
   > [!IMPORTANT]
-  > Поддерживаются **только стандартные USB UVC камеры** с драйвером Video4Linux2 (`/dev/v4l/by-id/*-video-index0`). Подключение CSI-камер через шлейф (libcamera / Picamera2) в текущей версии агента **не поддерживается**.
+  > Поддерживаются **только стандартные USB UVC-камеры** с драйвером Video4Linux2 — отбор устройств выполняется строго по пути `/dev/v4l/by-id/*-video-index0`. Подключение CSI-камер через шлейф (`libcamera` / `Picamera2`) отложено и в текущей версии агента **не поддерживается**.
 - **ОС**: Raspberry Pi OS (Debian 12 Bookworm, 64-bit).
 - **Питание**: Официальный блок питания Raspberry Pi 27W USB-C PD (для RPi 5) или качественный адаптер 5.1V / 2.5A (для RPi 3).
 - **Исполнительное оборудование**: 2- или 4-канальный модуль реле с управлением через GPIO (основной фитосвет и вспышка).
@@ -51,26 +51,24 @@ sudo usermod -aG video,gpio $USER
 1. Клонируйте репозиторий проекта:
 ```bash
 cd ~
-git clone <URL_РЕПОЗИТОРИЯ>/GrowVision.git
+git clone https://github.com/globulator/GrowVision.git
 cd GrowVision
 ```
+> [!NOTE]
+> Если репозиторий приватный, используйте при HTTPS-клонировании **Personal Access Token (PAT)** вместо пароля или клонируйте по SSH с настроенным SSH-ключом: `git clone git@github.com:globulator/GrowVision.git`.
 
-2. Создайте изолированное виртуальное окружение с доступом к системным пакетам (`--system-site-packages` для использования системных `gpiozero` и `lgpio`):
+2. Создайте изолированное виртуальное окружение с доступом к системным пакетам (`--system-site-packages` нужен для использования установленных через `apt` пакетов `python3-gpiozero` и `python3-lgpio`):
 ```bash
 python3 -m venv --system-site-packages edge_agent/.venv
-source edge_agent/.venv/bin/activate
 ```
 
-3. Установите базовые зависимости агента:
+3. Установите зависимости агента из `edge_agent/requirements.txt` (включают `opencv-python-headless`, `numpy`, `onnxruntime` и остальные runtime-зависимости; прямые вызовы бинарников `.venv/bin/` работают одинаково в `bash`, `zsh` и `fish`):
 ```bash
-pip install --upgrade pip
-pip install -r edge_agent/requirements.txt
+edge_agent/.venv/bin/pip install --upgrade pip
+edge_agent/.venv/bin/pip install -r edge_agent/requirements.txt
 ```
-
-4. Установите библиотеки компьютерного зрения:
-```bash
-pip install opencv-python-headless onnxruntime
-```
+> [!TIP]
+> При необходимости интерактивной активации окружения используйте `source edge_agent/.venv/bin/activate` (для `bash`/`zsh`) или `source edge_agent/.venv/bin/activate.fish` (для оболочки `fish`).
 
 ---
 
@@ -82,7 +80,7 @@ pip install opencv-python-headless onnxruntime
 mkdir -p edge_agent/models
 # Пример загрузки модели версии model-v1 из релиза:
 curl -L -o edge_agent/models/lettuce_seg_v1.onnx \
-  https://github.com/<ваш аккаунт GitHub>/GrowVision/releases/download/model-v1/lettuce_seg_v1.onnx
+  https://github.com/globulator/GrowVision/releases/download/model-v1/lettuce_seg_v1.onnx
 ```
 
 Если модель временно не установлена, агент запустится в безопасном режиме: замеры будут пустыми (`measurements = []`), а в лог будет записано предупреждение `ERROR`.
@@ -136,12 +134,11 @@ DEBUG_MODE=false
 
 ## 6. Проверка работы вручную
 
-Выполните тестовый запуск агента:
+Выполните тестовый запуск агента (команда совместима с `bash`, `zsh` и `fish`):
 
 ```bash
 cd ~/GrowVision
-source edge_agent/.venv/bin/activate
-python -m edge_agent.main
+edge_agent/.venv/bin/python -m edge_agent.main
 ```
 
 В консоли отобразится старт фоновых циклов Heartbeat, опроса команд и планировщика. Для остановки нажмите `Ctrl+C`.

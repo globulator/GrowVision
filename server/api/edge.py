@@ -22,7 +22,14 @@ from sqlalchemy.orm import Session
 
 from server.api.deps import format_utc_z, get_db, verify_edge_key
 from server.core.area import calculate_capture_area_display
-from server.core.camera_calibration import get_segmentation_capabilities
+from server.core.camera_calibration import (
+    camera_calibration_service,
+    cleanup_camera_settings,
+    get_camera_ids_with_captures,
+    get_segmentation_capabilities,
+    is_system_v4l2_device,
+    prune_or_offline_system_v4l2_camera,
+)
 from server.core.cv_calibration_service import get_cv_weights_state
 from server.core.light_state import (
     get_global_day_night_settings,
@@ -145,10 +152,23 @@ def edge_heartbeat(
     )
     db.flush()
 
-    # 2. Обновление статуса и человекочитаемого имени известных камер
-    detected_by_hw_id = {c.hardware_id: c for c in hb.detected_cameras}
+    # 2. Обновление статуса и человекочитаемого имени известных камер (с фильтрацией системных V4L2)
+    detected_by_hw_id = {
+        c.hardware_id: c
+        for c in hb.detected_cameras
+        if not is_system_v4l2_device(c.hardware_id, c.auto_name)
+    }
     known_cameras = db.query(Camera).all()
+    has_system_cams = any(
+        is_system_v4l2_device(c.hardware_id, c.auto_name) for c in known_cameras
+    )
+    cams_with_captures = get_camera_ids_with_captures(db) if has_system_cams else set()
+    hw_ids_to_clean: list[str] = []
     for cam in known_cameras:
+        if prune_or_offline_system_v4l2_camera(
+            cam, cams_with_captures, db, hw_ids_to_clean
+        ):
+            continue
         detected_cam = detected_by_hw_id.get(cam.hardware_id)
         if detected_cam is not None:
             cam.is_online = True
@@ -157,6 +177,7 @@ def edge_heartbeat(
                 cam.auto_name = detected_cam.auto_name.strip()
         else:
             cam.is_online = False
+    cleanup_camera_settings(db, hw_ids_to_clean)
 
     # 3. Чтение глобальных настроек
     interval_setting = (
@@ -411,10 +432,12 @@ def edge_command_result(
     cmd.debug_log = body.debug_log_line
     cmd.completed_at = now
 
-    # Для команды SCAN_CAMERAS регистрируем новые камеры и обновляем существующие
+    # Для команды SCAN_CAMERAS регистрируем новые камеры, обновляем существующие и чистим системные V4L2
     if cmd.command_type == "SCAN_CAMERAS" and body.scanned_cameras is not None:
         scanned_hw_ids: list[str] = []
         for cam_info in body.scanned_cameras:
+            if is_system_v4l2_device(cam_info.hardware_id, cam_info.auto_name):
+                continue
             scanned_hw_ids.append(cam_info.hardware_id)
             cam = (
                 db.query(Camera)
@@ -434,6 +457,10 @@ def edge_command_result(
                 )
                 db.add(new_cam)
 
+        db.flush()
+        camera_calibration_service.reconcile_scanned_cameras(
+            db, scanned_hw_ids, commit=False
+        )
         # Сохраняем результат в памяти процесса (даже при пустом списке)
         app_state.save_scanned_cameras(command_id, scanned_hw_ids)
 
