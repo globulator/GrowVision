@@ -23,7 +23,85 @@ from server.core.rgb import apply_rgb_to_camera_captures, clamp_rgb_dict
 from server.core.state import app_state
 from server.core.system_status import is_rpi_online
 from server.db.database import upsert_system_setting
-from server.db.models import Camera, EdgeCommand, Installation, SystemSetting
+from server.db.models import Camera, Capture, EdgeCommand, Installation, SystemSetting
+
+_SYSTEM_V4L2_MARKERS = (
+    "rpi-hevc",
+    "pispbe",
+    "pisp_be",
+    "rp1-cfe",
+    "bcm2835",
+    "v4l2loopback",
+    "metadata",
+    "csi2",
+    "unicam",
+)
+
+_CAMERA_SETTING_PREFIXES = (
+    "camera_profile_",
+    "camera_format_",
+    "camera_res_",
+    "camera_formats_",
+    "camera_ctrls_",
+    "camera_rgb_",
+    "camera_seg_mode_",
+)
+
+
+def is_system_v4l2_device(
+    hardware_id: str | None, auto_name: str | None = None
+) -> bool:
+    """Возвращает True для системных V4L2-устройств (platform-*, кодеки, ISP, CSI-мосты)."""
+    hw_low = (hardware_id or "").strip().lower()
+    name_low = (auto_name or "").strip().lower()
+    if hw_low.startswith("platform-"):
+        return True
+    return any(
+        marker in hw_low or marker in name_low for marker in _SYSTEM_V4L2_MARKERS
+    )
+
+
+def get_camera_ids_with_captures(db: Session) -> set[int]:
+    """Возвращает множество ID камер, у которых есть хотя бы один сохранённый кадр."""
+    rows = (
+        db.query(Capture.camera_id)
+        .filter(Capture.camera_id.isnot(None))
+        .distinct()
+        .all()
+    )
+    return {int(row[0]) for row in rows if row[0] is not None}
+
+
+def cleanup_camera_settings(db: Session, hardware_ids: list[str]) -> None:
+    """Удаляет кэшированные настройки camera_* из SystemSetting для указанных камер."""
+    if not hardware_ids:
+        return
+    keys = [
+        f"{prefix}{hw_id}"
+        for hw_id in hardware_ids
+        for prefix in _CAMERA_SETTING_PREFIXES
+    ]
+    db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).delete(
+        synchronize_session=False
+    )
+
+
+def prune_or_offline_system_v4l2_camera(
+    cam: Camera,
+    cams_with_captures: set[int],
+    db: Session,
+    hw_ids_to_clean: list[str],
+) -> bool:
+    """Обрабатывает системную V4L2-запись: непривязанную без кадров удаляет, иначе переводит в offline."""
+    if not is_system_v4l2_device(cam.hardware_id, cam.auto_name):
+        return False
+    if cam.installation_id is None and cam.id not in cams_with_captures:
+        live_manager.stop(cam.hardware_id)
+        hw_ids_to_clean.append(cam.hardware_id)
+        db.delete(cam)
+    else:
+        cam.is_online = False
+    return True
 
 
 def _default_normalize_seg_mode(raw_val: Any, *, onnx_available: bool = False) -> str:
@@ -310,9 +388,13 @@ class CameraCalibrationService:
 
     @classmethod
     def reconcile_scanned_cameras(
-        cls, db: Session, scanned_hw_ids: list[str]
+        cls,
+        db: Session,
+        scanned_hw_ids: list[str],
+        *,
+        commit: bool = True,
     ) -> list[dict[str, Any]]:
-        """Регистрирует новые камеры после сканирования, обновляет существующие и переводит отсутствующие в offline."""
+        """Регистрирует новые камеры после сканирования, обновляет существующие и чистит системные V4L2."""
         now = datetime.now(UTC)
 
         # Предзагрузка всех известных камер для устранения N+1 запросов в цикле
@@ -321,10 +403,19 @@ class CameraCalibrationService:
         )
         cameras_by_hw: dict[str, Camera] = {c.hardware_id: c for c in existing_cameras}
 
+        # Отфильтровываем системные V4L2-устройства и дедуплицируем список с сохранением порядка
+        filtered_hw_ids: list[str] = []
+        seen_hw: set[str] = set()
+        for hw_id in scanned_hw_ids:
+            if hw_id in seen_hw or is_system_v4l2_device(hw_id):
+                continue
+            seen_hw.add(hw_id)
+            filtered_hw_ids.append(hw_id)
+
         # Регистрация новых камер и обновление существующих
         result_cameras: list[Camera] = []
-        scanned_set = set(scanned_hw_ids)
-        for hw_id in scanned_hw_ids:
+        valid_set: set[str] = set()
+        for hw_id in filtered_hw_ids:
             cam = cameras_by_hw.get(hw_id)
             if not cam:
                 cam = Camera(
@@ -338,16 +429,35 @@ class CameraCalibrationService:
                 db.flush()
                 cameras_by_hw[hw_id] = cam
             else:
+                if is_system_v4l2_device(cam.hardware_id, cam.auto_name):
+                    continue
                 cam.is_online = True
                 cam.last_seen_at = now
+            valid_set.add(hw_id)
             result_cameras.append(cam)
 
-        # Камеры, которые не были обнаружены при сканировании, переводятся в offline
+        # Системные V4L2-устройства удаляем (если без привязки и кадров) или переводим в offline;
+        # обычные отсутствующие камеры переводим в offline.
+        has_system_cams = any(
+            is_system_v4l2_device(c.hardware_id, c.auto_name) for c in existing_cameras
+        )
+        cams_with_captures = (
+            get_camera_ids_with_captures(db) if has_system_cams else set()
+        )
+        hw_ids_to_clean: list[str] = []
         for other_cam in existing_cameras:
-            if other_cam.hardware_id not in scanned_set:
+            if prune_or_offline_system_v4l2_camera(
+                other_cam, cams_with_captures, db, hw_ids_to_clean
+            ):
+                continue
+            if other_cam.hardware_id not in valid_set:
                 other_cam.is_online = False
 
-        db.commit()
+        cleanup_camera_settings(db, hw_ids_to_clean)
+        if commit:
+            db.commit()
+        else:
+            db.flush()
 
         # Сортировка по id asc
         result_cameras.sort(key=lambda c: c.id)
@@ -784,10 +894,14 @@ persist_camera_controls_profile = camera_calibration_service.persist_controls_pr
 __all__ = [
     "CameraCalibrationService",
     "camera_calibration_service",
+    "cleanup_camera_settings",
+    "get_camera_ids_with_captures",
     "get_segmentation_capabilities",
     "is_real_cameras_mode",
+    "is_system_v4l2_device",
     "load_camera_profiles_map",
     "persist_camera_controls_profile",
+    "prune_or_offline_system_v4l2_camera",
     "resolve_camera_format_and_resolution",
     "serialize_camera",
 ]

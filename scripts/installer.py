@@ -207,6 +207,8 @@ PLACEHOLDER_VALUES: frozenset[str] = frozenset(
         "your-edge-secret-key-here",
         "generate_strong_secret_for_edge_here",
         "generate_strong_secret_for_clients_here",
+        "secret_developer_password",
+        "secret_biologist_password",
     }
 )
 
@@ -385,15 +387,14 @@ class DependencyManager:
                 venv_python = win_python
 
         venv_exists = venv_python.exists()
-        check_python = venv_python if venv_exists else Path(sys.executable)
-        installed = cls.get_installed_versions(check_python)
+        installed = cls.get_installed_versions(venv_python) if venv_exists else {}
         reqs = cls.parse_requirements(repo_root / paths["requirements"])
 
         report = DependencyReport(
             component=component,
             venv_path=venv_path,
             venv_exists=venv_exists,
-            python_bin=check_python,
+            python_bin=venv_python,
         )
 
         for req in reqs:
@@ -868,12 +869,24 @@ class SystemdGenerator:
         )
 
     @staticmethod
-    def render_edge_unit(repo_root: Path, user: str) -> str:
+    def render_edge_unit(
+        repo_root: Path, user: str, with_local_server: bool = False
+    ) -> str:
+        after_line = (
+            "After=network-online.target growvision-server.service"
+            if with_local_server
+            else "After=network-online.target"
+        )
+        wants_line = (
+            "Wants=network-online.target growvision-server.service"
+            if with_local_server
+            else "Wants=network-online.target"
+        )
         return (
             "[Unit]\n"
             "Description=GrowVision Edge Agent\n"
-            "After=network-online.target\n"
-            "Wants=network-online.target\n\n"
+            f"{after_line}\n"
+            f"{wants_line}\n\n"
             "[Service]\n"
             "Type=simple\n"
             f"User={user}\n"
@@ -920,12 +933,15 @@ class SystemdGenerator:
         output_dir: Path,
         components: tuple[str, ...],
         user: str | None = None,
+        topology: str | None = None,
     ) -> list[Path]:
         """Создаёт .service файлы в output_dir для выбранных компонентов."""
         target_user = user or getpass.getuser()
         output_dir.mkdir(parents=True, exist_ok=True)
         created: list[Path] = []
         has_server = "server" in components
+        local_server_for_edge = has_server or (topology == "A")
+        local_server_for_bot = has_server or (topology in ("A", "B"))
 
         if has_server:
             p = output_dir / "growvision-server.service"
@@ -936,14 +952,19 @@ class SystemdGenerator:
 
         if "edge_agent" in components:
             p = output_dir / "growvision-edge.service"
-            p.write_text(cls.render_edge_unit(repo_root, target_user), encoding="utf-8")
+            p.write_text(
+                cls.render_edge_unit(
+                    repo_root, target_user, with_local_server=local_server_for_edge
+                ),
+                encoding="utf-8",
+            )
             created.append(p)
 
         if "telegram_bot" in components:
             p = output_dir / "growvision-bot.service"
             p.write_text(
                 cls.render_bot_unit(
-                    repo_root, target_user, with_local_server=has_server
+                    repo_root, target_user, with_local_server=local_server_for_bot
                 ),
                 encoding="utf-8",
             )
@@ -1035,7 +1056,246 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Перегенерировать существующие секретные ключи в .env.",
     )
+    parser.add_argument(
+        "--user",
+        "--service-user",
+        dest="service_user",
+        type=str,
+        default=None,
+        help="Пользователь Linux для systemd unit-файлов (по умолчанию текущий пользователь).",
+    )
+    parser.add_argument(
+        "--set-passwords",
+        action="store_true",
+        help="Быстро задать или сменить DEVELOPER_PASSWORD и BIOLOGIST_PASSWORD в server/.env без установки .venv.",
+    )
+    parser.add_argument(
+        "--developer-password",
+        type=str,
+        default=None,
+        help="Задать DEVELOPER_PASSWORD для server/.env.",
+    )
+    parser.add_argument(
+        "--developer-password-stdin",
+        action="store_true",
+        help="Прочитать DEVELOPER_PASSWORD из stdin (без отображения в истории shell).",
+    )
+    parser.add_argument(
+        "--biologist-password",
+        type=str,
+        default=None,
+        help="Задать BIOLOGIST_PASSWORD для server/.env.",
+    )
+    parser.add_argument(
+        "--biologist-password-stdin",
+        action="store_true",
+        help="Прочитать BIOLOGIST_PASSWORD из stdin (без отображения в истории shell).",
+    )
     return parser
+
+
+_ROLE_PASSWORD_KEYS: tuple[tuple[str, str, str], ...] = (
+    ("DEVELOPER_PASSWORD", "developer_password", "developer_password_stdin"),
+    ("BIOLOGIST_PASSWORD", "biologist_password", "biologist_password_stdin"),
+)
+
+
+def _read_password_from_stdin(key: str) -> str:
+    """Читает одну строку пароля из stdin и проверяет непустоту."""
+    raw = sys.stdin.readline()
+    if not raw:
+        raise ValueError(f"Не удалось прочитать {key} из stdin (пустой ввод).")
+    val = raw.rstrip("\r\n")
+    if not val.strip():
+        raise ValueError(f"Пароль {key} из stdin не может быть пустым.")
+    return val
+
+
+def _prompt_password_manual(key: str) -> str:
+    """Скрытый интерактивный ввод пароля через getpass с подтверждением."""
+    while True:
+        pw1 = getpass.getpass(f"Введите {key}: ")
+        if not pw1 or not pw1.strip():
+            print(f"Ошибка: {key} не может быть пустым.")
+            continue
+        pw2 = getpass.getpass(f"Повторите {key}: ")
+        if pw1 != pw2:
+            print("Пароли не совпадают, попробуйте снова.")
+            continue
+        return pw1
+
+
+def _collect_explicit_role_passwords(args: argparse.Namespace) -> dict[str, str]:
+    """Извлекает явно переданные пароли из CLI-флагов, stdin и переменных окружения."""
+    explicit: dict[str, str] = {}
+    for env_key, val_attr, stdin_attr in _ROLE_PASSWORD_KEYS:
+        cli_val = getattr(args, val_attr, None)
+        use_stdin = bool(getattr(args, stdin_attr, False))
+        if cli_val is not None and use_stdin:
+            flag_base = env_key.lower().replace("_", "-")
+            raise ValueError(
+                f"Нельзя одновременно указывать --{flag_base} и --{flag_base}-stdin."
+            )
+        if cli_val is not None:
+            if not cli_val.strip():
+                raise ValueError(f"Параметр для {env_key} не может быть пустым.")
+            explicit[env_key] = cli_val
+        elif use_stdin:
+            explicit[env_key] = _read_password_from_stdin(env_key)
+        else:
+            env_val = os.environ.get(env_key, "")
+            if env_val and not EnvManager._is_placeholder(env_val):
+                explicit[env_key] = env_val
+    return explicit
+
+
+def _resolve_role_passwords(
+    args: argparse.Namespace,
+    existing_server_env: dict[str, str],
+    allow_skip_unspecified_in_set_mode: bool = False,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Определяет итоговые DEVELOPER_PASSWORD и BIOLOGIST_PASSWORD.
+
+    Возвращает кортеж (resolved_passwords, generated_passwords_for_summary).
+    """
+    explicit = _collect_explicit_role_passwords(args)
+    has_cli_password_flags = any(
+        getattr(args, val_attr, None) is not None or getattr(args, stdin_attr, False)
+        for _, val_attr, stdin_attr in _ROLE_PASSWORD_KEYS
+    )
+
+    resolved: dict[str, str] = {}
+    generated: dict[str, str] = {}
+
+    for env_key, _, _ in _ROLE_PASSWORD_KEYS:
+        if env_key in explicit:
+            resolved[env_key] = explicit[env_key]
+            continue
+
+        existing_val = existing_server_env.get(env_key, "")
+        has_valid_existing = bool(
+            existing_val and not EnvManager._is_placeholder(existing_val)
+        )
+
+        # Если запущен --set-passwords с флагом только для одного пароля, второй не трогаем
+        if (
+            allow_skip_unspecified_in_set_mode
+            and has_cli_password_flags
+            and not args.non_interactive
+        ):
+            if has_valid_existing:
+                resolved[env_key] = existing_val
+            continue
+
+        if args.non_interactive:
+            if has_valid_existing and not args.overwrite_secrets:
+                resolved[env_key] = existing_val
+            else:
+                new_pw = EnvManager.generate_secret()
+                resolved[env_key] = new_pw
+                generated[env_key] = new_pw
+            continue
+
+        if has_valid_existing:
+            action = _prompt_choice(
+                f"{env_key} уже задан в server/.env. [1] Сохранить существующий, [2] Заменить",
+                ["1", "2"],
+                "1",
+            )
+            if action == "1":
+                resolved[env_key] = existing_val
+                continue
+
+        mode = _prompt_choice(
+            f"Настройка {env_key}: [1] задать вручную, [2] сгенерировать автоматически",
+            ["1", "2"],
+            "2",
+        )
+        if mode == "1":
+            resolved[env_key] = _prompt_password_manual(env_key)
+        else:
+            new_pw = EnvManager.generate_secret()
+            resolved[env_key] = new_pw
+            generated[env_key] = new_pw
+
+    return resolved, generated
+
+
+def _print_generated_passwords_summary(generated: dict[str, str]) -> None:
+    """Однократно выводит автоматически сгенерированные пароли в итоговой сводке."""
+    if not generated:
+        return
+    print("\nСгенерированные пароли (выводятся однократно):")
+    for key, val in generated.items():
+        print(f"  {key}={val}")
+    print("Напоминание: все пароли и секреты сохранены в файле server/.env.")
+
+
+def _check_server_passwords_warning(repo_root: Path) -> None:
+    """Проверяет наличие и валидность паролей в server/.env в режиме --check."""
+    server_env_path = repo_root / "server/.env"
+    if not server_env_path.is_file():
+        print(
+            "\nПРЕДУПРЕЖДЕНИЕ: файл server/.env отсутствует — DEVELOPER_PASSWORD "
+            "и BIOLOGIST_PASSWORD не настроены. Задайте пароли через "
+            "./install.sh --set-passwords или создайте server/.env."
+        )
+        return
+
+    server_env = EnvManager.parse_env_file(server_env_path)
+    missing_or_placeholder = [
+        key
+        for key in ("DEVELOPER_PASSWORD", "BIOLOGIST_PASSWORD")
+        if EnvManager._is_placeholder(server_env.get(key))
+    ]
+    if missing_or_placeholder:
+        keys_str = ", ".join(missing_or_placeholder)
+        print(
+            f"\nПРЕДУПРЕЖДЕНИЕ: в server/.env не задан или содержит плейсхолдер: "
+            f"{keys_str}. Задайте пароли через ./install.sh --set-passwords "
+            "или вручную в server/.env."
+        )
+
+
+def _run_set_passwords(args: argparse.Namespace, repo_root: Path) -> int:
+    """Быстрая установка или смена DEVELOPER_PASSWORD и BIOLOGIST_PASSWORD в server/.env."""
+    server_env_path = repo_root / "server/.env"
+    example_env_path = repo_root / "server/.env.example"
+    existing_server_env = EnvManager.parse_env_file(server_env_path)
+
+    print("=== GrowVision: настройка паролей (server/.env) ===")
+    try:
+        resolved, generated = _resolve_role_passwords(
+            args=args,
+            existing_server_env=existing_server_env,
+            allow_skip_unspecified_in_set_mode=True,
+        )
+    except ValueError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return 2
+
+    if server_env_path.is_file():
+        updated = dict(existing_server_env)
+        updated.update(resolved)
+    elif example_env_path.is_file():
+        updated = EnvManager.build_env(
+            component="server",
+            example_path=example_env_path,
+            target_path=server_env_path,
+            overrides=resolved,
+            overwrite_secrets=args.overwrite_secrets,
+        )
+    else:
+        updated = dict(resolved)
+
+    EnvManager.write_env(server_env_path, updated, secret_mode=True)
+    print(f"Файл {server_env_path} обновлён (права 0600).")
+    _print_generated_passwords_summary(generated)
+    print(
+        "Если сервер запущен как служба, перезапустите его: "
+        "sudo systemctl restart growvision-server.service"
+    )
+    return 0
 
 
 def _compute_component_overrides(
@@ -1046,6 +1306,7 @@ def _compute_component_overrides(
     shared_client_key: str,
     bot_token: str = "",
     telegram_proxy: str = "",
+    server_passwords: dict[str, str] | None = None,
 ) -> dict[str, dict[str, str]]:
     """Рассчитывает переопределения переменных окружения для каждого компонента."""
     overrides: dict[str, dict[str, str]] = {}
@@ -1059,6 +1320,10 @@ def _compute_component_overrides(
             srv["EDGE_API_KEY"] = shared_edge_key
         if shared_client_key:
             srv["CLIENT_API_KEY"] = shared_client_key
+        if server_passwords:
+            for key in ("DEVELOPER_PASSWORD", "BIOLOGIST_PASSWORD"):
+                if server_passwords.get(key):
+                    srv[key] = server_passwords[key]
         overrides["server"] = srv
 
     if "edge_agent" in profile.components:
@@ -1103,6 +1368,9 @@ def run_installer(argv: list[str] | None = None) -> int:
         if args.repo_root
         else Path(__file__).resolve().parent.parent
     )
+
+    if args.set_passwords:
+        return _run_set_passwords(args, repo_root)
 
     print("=== GrowVision Installer & Diagnostics ===")
     print(f"Корень проекта: {repo_root}")
@@ -1189,6 +1457,8 @@ def run_installer(argv: list[str] | None = None) -> int:
 
     # 5. Режим --check: диагностика завершена, ничего не записываем
     if args.check:
+        if profile.id in ("1", "2"):
+            _check_server_passwords_warning(repo_root)
         if topology in ("B", "C") or "server" not in profile.components:
             hc = NetworkChecker.check_server_health(server_url)
             print(
@@ -1224,6 +1494,24 @@ def run_installer(argv: list[str] | None = None) -> int:
             EnvManager.generate_secret() if "server" in profile.components else ""
         )
 
+    server_passwords: dict[str, str] = {}
+    generated_passwords: dict[str, str] = {}
+    if profile.id in ("1", "2"):
+        try:
+            server_passwords, generated_passwords = _resolve_role_passwords(
+                args=args,
+                existing_server_env=existing_server_env,
+            )
+        except ValueError as exc:
+            print(f"Ошибка: {exc}", file=sys.stderr)
+            return 2
+    elif "server" in profile.components:
+        try:
+            server_passwords = _collect_explicit_role_passwords(args)
+        except ValueError as exc:
+            print(f"Ошибка: {exc}", file=sys.stderr)
+            return 2
+
     bot_token = ""
     telegram_proxy = ""
     if "telegram_bot" in profile.components and not args.non_interactive:
@@ -1242,6 +1530,7 @@ def run_installer(argv: list[str] | None = None) -> int:
         shared_client_key=shared_client_key,
         bot_token=bot_token,
         telegram_proxy=telegram_proxy,
+        server_passwords=server_passwords,
     )
 
     print("\nФормирование конфигураций .env:")
@@ -1265,6 +1554,8 @@ def run_installer(argv: list[str] | None = None) -> int:
             repo_root=repo_root,
             output_dir=args.output_systemd,
             components=profile.components,
+            user=args.service_user,
+            topology=topology,
         )
         print(f"\nСгенерированы systemd unit-файлы в {args.output_systemd}:")
         for unit in created_units:
@@ -1272,6 +1563,7 @@ def run_installer(argv: list[str] | None = None) -> int:
         for cmd in SystemdGenerator.install_instructions(created_units):
             print(f"  $ {cmd}")
 
+    _print_generated_passwords_summary(generated_passwords)
     print("\nУстановка и настройка GrowVision завершены.")
     return 0
 

@@ -30,6 +30,16 @@ from server.db.models import (
     TelegramContact,
     User,
 )
+from shared.logger import get_logger
+
+logger = get_logger("server.main")
+
+_PLACEHOLDER_PASSWORDS = {
+    "",
+    "...",
+    "secret_developer_password",
+    "generate_strong_secret_for_edge_here",
+}
 
 MaintenanceAction = Literal[
     "media_only", "current_session", "units_and_cameras", "full_reset"
@@ -67,10 +77,23 @@ def _ensure_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC)
 
 
+def warn_if_developer_password_missing() -> bool:
+    """Логирует предупреждение, если DEVELOPER_PASSWORD не задан или является плейсхолдером."""
+    pwd = (get_settings().developer_password or "").strip()
+    if pwd in _PLACEHOLDER_PASSWORDS:
+        logger.warning(
+            "DEVELOPER_PASSWORD не задан в server/.env — вход разработчика недоступен. "
+            "Задайте пароль через ./install.sh --set-passwords или в файле server/.env."
+        )
+        return True
+    return False
+
+
 def set_server_started_at(dt: datetime | None = None) -> datetime:
-    """Фиксирует время старта сервера в UTC."""
+    """Фиксирует время старта сервера в UTC и проверяет наличие DEVELOPER_PASSWORD."""
     global _SERVER_STARTED_AT
     _SERVER_STARTED_AT = _ensure_utc(dt) or datetime.now(UTC)
+    warn_if_developer_password_missing()
     return _SERVER_STARTED_AT
 
 
