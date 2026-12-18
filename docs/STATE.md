@@ -4,8 +4,8 @@
 Обновляется после каждого события. История — не более 15 последних строк.
 
 ## Сейчас
-- Текущий этап: Фикс деплоя на RPi 5 (v0.9.14)
-- Название этапа: Зависимости server/edge (httpx, pillow, pydantic) и AST-аудит импортов, фильтрация системных platform-* V4L2-устройств на RPi 5, настройка DEVELOPER_PASSWORD/BIOLOGIST_PASSWORD в install.sh и обновление документации развёртывания (поддержка CSI через rpicam-still отложена)
+- Текущий этап: Поддержка CSI-камер (rpicam-still / libcamera) (v0.9.15)
+- Название этапа: Обнаружение CSI-камер через rpicam-hello --list-cameras (imx708, ID libcamera-*), захват кадров и Live-превью через rpicam-still под общим _LIBCAMERA_LOCK без новых зависимостей
 - Режим: FAST (coordinator2 + builder2)
 - Статус: DONE
 - Итераций ревью: 0 из 3
@@ -18,11 +18,12 @@
 | — | — | — | — | — |
 
 ## Коммиты текущего этапа
+- 54894ff feat(edge): add CSI libcamera/rpicam-still support for discovery, capture, and live preview (v0.9.15)
 - 7203b9d fix(deploy,edge,server): sync requirements, filter system V4L2 nodes, and configure install passwords
 - Слияние fix/rpi-deploy-deps в main, версия 0.9.14 (тег v0.9.14)
 
 ## Последний вердикт ревью
-- Вердикт: PASS (фикс деплоя RPi 5 v0.9.14: ruff и все 5 наборов pytest пройдены)
+- Вердикт: PASS (поддержка CSI v0.9.15: ruff, edge_agent/tests 161 passed, test_imports_audit 4 passed)
 - Открытые дефекты: —
 
 ## Закрытые этапы
