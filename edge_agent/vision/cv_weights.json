@@ -1,0 +1,15 @@
+{
+  "weights": {
+    "h_min": 30,
+    "h_max": 85,
+    "s_min": 80,
+    "v_min": 60,
+    "onnx_threshold": 0.5,
+    "min_area_factor": 1.0,
+    "merge_distance_px": 9,
+    "watershed_factor": 0.0
+  },
+  "correction_count": 0,
+  "feedback_history": [],
+  "updated_at": null
+}
