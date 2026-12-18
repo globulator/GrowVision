@@ -4,6 +4,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
@@ -13,6 +14,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from edge_agent.hardware import (
+    _LIBCAMERA_LOCK,
+    find_rpicam_binary,
+    is_libcamera_id,
+    parse_libcamera_camera_index,
+)
 from edge_agent.vision import apply_rgb_gains_to_bgr, apply_rgb_to_jpeg_bytes
 from shared.logger import get_logger
 
@@ -113,7 +120,7 @@ class LiveStreamManager:
 
     def _resolve_dev_path(self, camera_hardware_id: str | None) -> str | None:
         """Возвращает реальный путь к видеоустройству (/dev/videoX) по hardware_id."""
-        if not camera_hardware_id:
+        if not camera_hardware_id or is_libcamera_id(camera_hardware_id):
             return None
         base_by_id = self.v4l_by_id_dir or Path("/dev/v4l/by-id")
         candidates = [
@@ -485,9 +492,15 @@ class LiveStreamManager:
             self._resolution_verified = False
             self._stop_event.clear()
 
+            is_csi_cam = is_libcamera_id(camera_hardware_id)
             has_ustreamer = shutil.which("ustreamer") is not None
             ustreamer_fmt = USTREAMER_FORMAT_MAP.get(pixel_format.upper())
-            if not self.use_mock_cameras and has_ustreamer and ustreamer_fmt:
+            if not self.use_mock_cameras and is_csi_cam:
+                logger.info(
+                    f"[LIVE] CSI-камера {camera_hardware_id} -> захват кадров через rpicam-still"
+                )
+                self.stream_url = None
+            elif not self.use_mock_cameras and has_ustreamer and ustreamer_fmt:
                 dev_path = (
                     self._resolve_dev_path(camera_hardware_id)
                     or f"/dev/v4l/by-id/{camera_hardware_id}"
@@ -661,14 +674,92 @@ class LiveStreamManager:
                 return None
             return enc.tobytes()
 
+    def _capture_libcamera_frame(self) -> bytes | None:
+        """Захватывает JPEG-кадр с CSI-камеры через rpicam-still (fallback: libcamera-still)."""
+        cam_id = self.active_camera_id or ""
+        cam_index = parse_libcamera_camera_index(cam_id)
+        if cam_index is None:
+            return None
+        bin_path = find_rpicam_binary("rpicam-still", "libcamera-still")
+        if not bin_path:
+            logger.warning(
+                "[LIVE] rpicam-still / libcamera-still не найден для захвата CSI-камеры"
+            )
+            return None
+        if self._stop_event.is_set() or not _LIBCAMERA_LOCK.acquire(timeout=2.0):
+            return None
+
+        tmp_path: Path | None = None
+        jpeg_bytes: bytes | None = None
+        try:
+            if self._stop_event.is_set():
+                return None
+            width = max(16, int(self.current_width or 1280))
+            height = max(16, int(self.current_height or 720))
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+
+            cmd = [
+                bin_path,
+                "-n",
+                "--camera",
+                str(cam_index),
+                "-t",
+                "300",
+                "--width",
+                str(width),
+                "--height",
+                str(height),
+                "-o",
+                str(tmp_path),
+            ]
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            if (
+                res.returncode == 0
+                and tmp_path.exists()
+                and tmp_path.stat().st_size > 0
+            ):
+                jpeg_bytes = tmp_path.read_bytes()
+            else:
+                err_tail = (res.stderr or res.stdout or "").strip()[-200:]
+                logger.debug(
+                    f"[LIVE] Ошибка rpicam-still для {cam_id} (код {res.returncode}): {err_tail}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[LIVE] Исключение при захвате CSI-кадра {cam_id}: {exc}")
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
+            _LIBCAMERA_LOCK.release()
+
+        if jpeg_bytes is not None and not self._resolution_verified:
+            decoded = self._decode_jpeg_bgr(jpeg_bytes)
+            if decoded is not None:
+                actual_h, actual_w = decoded.shape[:2]
+                if actual_w > 0 and actual_h > 0:
+                    self.current_width = int(actual_w)
+                    self.current_height = int(actual_h)
+                    self._resolution_verified = True
+
+        return jpeg_bytes
+
     def _should_mark_offline_now(self) -> bool:
         """Разрешает перевод device_online=False после первого кадра или истечения стартового окна."""
         if self._has_delivered_frame or self._started_at <= 0.0:
             return True
         if (time.monotonic() - self._started_at) >= self.startup_grace_sec:
             return True
-        # Если устройство физически отсутствует в OpenCV-режиме (без ustreamer), считаем офлайн сразу
+        # Если устройство физически отсутствует в OpenCV/CSI-режиме (без ustreamer), считаем офлайн сразу
         if self.process is None and not self.use_mock_cameras:
+            if is_libcamera_id(self.active_camera_id or ""):
+                return find_rpicam_binary("rpicam-still", "libcamera-still") is None
             dev_path = self._resolve_dev_path(self.active_camera_id)
             if not dev_path or not Path(dev_path).exists():
                 return True
@@ -749,10 +840,13 @@ class LiveStreamManager:
                             self.current_height = int(ah)
                             self._resolution_verified = True
 
-        # 2. В режиме реальных камер без активного ustreamer — реальный OpenCV V4L2 fallback (без синтетики)
+        # 2. В режиме реальных камер без активного ustreamer — CSI (rpicam-still) или OpenCV V4L2 fallback (без синтетики)
         if raw_frame is None:
             if not self.use_mock_cameras:
-                raw_frame = self._capture_opencv_frame()
+                if is_libcamera_id(self.active_camera_id or ""):
+                    raw_frame = self._capture_libcamera_frame()
+                else:
+                    raw_frame = self._capture_opencv_frame()
                 if raw_frame is None:
                     self._consecutive_read_errors += 1
                     if (
