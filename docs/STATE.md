@@ -4,8 +4,8 @@
 Обновляется после каждого события. История — не более 15 последних строк.
 
 ## Сейчас
-- Текущий этап: Финальный фикс перед релизом (v0.9.13)
-- Название этапа: Опциональный контакт без парсинга ВК, префиксы VK:/TG: в сессиях, regex-пины `\d+`, перенос GPIO и R/G/B-режим для RGB-реле, переразметка CV с синхронной площадью, сохранение кадра в галерее, интервал эмуляции и PWM RELAY_TEST
+- Текущий этап: Фикс деплоя на RPi 5 (v0.9.14)
+- Название этапа: Зависимости server/edge (httpx, pillow, pydantic) и AST-аудит импортов, фильтрация системных platform-* V4L2-устройств на RPi 5, настройка DEVELOPER_PASSWORD/BIOLOGIST_PASSWORD в install.sh и обновление документации развёртывания (поддержка CSI через rpicam-still отложена)
 - Режим: FAST (coordinator2 + builder2)
 - Статус: DONE
 - Итераций ревью: 0 из 3
@@ -18,13 +18,11 @@
 | — | — | — | — | — |
 
 ## Коммиты текущего этапа
-- cbe74d2 fix(server,shared): optional web contact without VK scraping, regex pins, CV relabel & area sync
-- b52f9c2 fix(edge): mock interval priority, single PWM RELAY_TEST ramp logging & CV relabel alignment
-- 0859f14 fix(web,e2e): pre-release UI polish for auth, sessions, GPIO layout, RGB relay & gallery frame
-- Слияние fix/pre-release-polish в main, версия 0.9.13 (тег v0.9.13)
+- 7203b9d fix(deploy,edge,server): sync requirements, filter system V4L2 nodes, and configure install passwords
+- Слияние fix/rpi-deploy-deps в main, версия 0.9.14 (тег v0.9.14)
 
 ## Последний вердикт ревью
-- Вердикт: PASS (по финальной предрелизной полировке v0.9.13, итераций ревью: 0/3)
+- Вердикт: PASS (фикс деплоя RPi 5 v0.9.14: ruff и все 5 наборов pytest пройдены)
 - Открытые дефекты: —
 
 ## Закрытые этапы
