@@ -640,7 +640,7 @@ function renderRelaysState(relaysData) {
         'Активных установок нет. Добавьте установку для управления реле.';
     } else if (activeInstallationsCount === 0) {
       summaryEl.textContent =
-        'У активных установок не заданы GPIO-пины света и вспышки. Расписание дня/ночи продолжает работать для съёмок.';
+        'У активных установок не заданы GPIO-пины света и вспышки.';
     } else {
       summaryEl.textContent = `Установок с реле/ШИМ: ${activeInstallationsCount}. Изменения применяются сразу.`;
     }

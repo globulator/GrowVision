@@ -122,6 +122,113 @@ def test_schedule_alignment_pure_function():
     assert next_dt == datetime(2026, 11, 26, 0, 0, 0, tzinfo=UTC)
 
 
+
+def test_schedule_skips_night_without_flash_and_allows_with_flash():
+    """Проверка пропуска ночных слотов в compute_next_capture_at (с учётом локальной TZ)."""
+    from datetime import timezone
+
+    tz_plus3 = timezone(timedelta(hours=3))
+    # 21:00 UTC = 00:00 UTC+3, интервал 3 ч -> следующий слот 03:00 UTC+3 (ночь)
+    last_dt = datetime(2026, 12, 21, 21, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 12, 21, 21, 10, 0, tzinfo=UTC)
+
+    # Со вспышкой (skip_night=False): ночной кадр в 03:00 UTC+3 (00:00 UTC) разрешён
+    assert compute_next_capture_at(
+        last_dt,
+        3,
+        now=now,
+        day_start="08:00",
+        day_end="22:00",
+        skip_night=False,
+        local_tz=tz_plus3,
+    ) == datetime(2026, 12, 22, 0, 0, 0, tzinfo=UTC)
+
+    # Без вспышки (skip_night=True): 03:00 и 06:00 пропускаются -> 09:00 UTC+3 (06:00 UTC)
+    assert compute_next_capture_at(
+        last_dt,
+        3,
+        now=now,
+        day_start="08:00",
+        day_end="22:00",
+        skip_night=True,
+        local_tz=tz_plus3,
+    ) == datetime(2026, 12, 22, 6, 0, 0, tzinfo=UTC)
+
+    # Световой день через полночь (22:00–06:00): 03:00 UTC+3 является днём
+    assert compute_next_capture_at(
+        last_dt,
+        3,
+        now=now,
+        day_start="22:00",
+        day_end="06:00",
+        skip_night=True,
+        local_tz=tz_plus3,
+    ) == datetime(2026, 12, 22, 0, 0, 0, tzinfo=UTC)
+
+    # Без прошлых кадров: 01:15 UTC+3 -> ближайший дневной час 08:00 UTC+3 (05:00 UTC)
+    assert compute_next_capture_at(
+        None,
+        2,
+        now=datetime(2026, 12, 21, 22, 15, 0, tzinfo=UTC),
+        day_start="08:00",
+        day_end="22:00",
+        skip_night=True,
+        local_tz=tz_plus3,
+    ) == datetime(2026, 12, 22, 5, 0, 0, tzinfo=UTC)
+
+
+def test_installations_next_capture_at_respects_day_night_and_flash(
+    client: TestClient, test_env
+):
+    """GET /api/installations/{id}: без вспышки next_capture_at в дневном окне, со вспышкой — и ночью."""
+    from server.core.light_state import set_installation_day_night_settings
+    from shared.light_cycle import is_day_phase
+
+    session_factory, _ = test_env
+    db: Session = session_factory()
+    try:
+        local_now = datetime.now().astimezone()
+        local_tz = local_now.tzinfo or UTC
+        day_start = f"{(local_now.hour + 3) % 24:02d}:00"
+        day_end = f"{(local_now.hour + 5) % 24:02d}:00"
+
+        inst = Installation(
+            name="Ночная проверка",
+            culture_name="Салат",
+            light_gpio_pin=None,
+            flash_gpio_pin=None,
+            is_archived=False,
+        )
+        db.add(inst)
+        db.commit()
+        db.refresh(inst)
+
+        set_installation_day_night_settings(
+            db, inst.id, enabled=True, day_start=day_start, day_end=day_end
+        )
+        db.commit()
+
+        # Без вспышки: ближайший кадр сдвигается в дневное окно
+        resp_no_flash = client.get(f"/api/installations/{inst.id}")
+        assert resp_no_flash.status_code == 200
+        dt_no_flash = datetime.fromisoformat(
+            resp_no_flash.json()["next_capture_at"].replace("Z", "+00:00")
+        ).astimezone(local_tz)
+        assert is_day_phase(day_start, day_end, now_time=dt_no_flash.time()) is True
+
+        # Со вспышкой: ночной слот разрешён
+        inst.flash_gpio_pin = 17
+        db.commit()
+
+        resp_with_flash = client.get(f"/api/installations/{inst.id}")
+        assert resp_with_flash.status_code == 200
+        dt_with_flash = datetime.fromisoformat(
+            resp_with_flash.json()["next_capture_at"].replace("Z", "+00:00")
+        ).astimezone(local_tz)
+        assert is_day_phase(day_start, day_end, now_time=dt_with_flash.time()) is False
+    finally:
+        db.close()
+
 def test_installations_next_capture_at_serialization(client: TestClient, test_env):
     """Проверка отдачи поля next_capture_at в GET /api/installations."""
     session_factory, _ = test_env
