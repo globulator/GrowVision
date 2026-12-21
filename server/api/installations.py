@@ -290,7 +290,30 @@ def serialize_installation(
             )
             interval_raw = setting.value if setting else None
         interval_h = int(interval_raw) if interval_raw else 1
-        next_dt = compute_next_capture_at(last_time, interval_h)
+
+        # Отдельный срез настроек света/вспышки: settings_cache может содержать только capture_interval_hours
+        light_snap = get_installation_light_snapshot(db, inst)
+        eff_dn_enabled = bool(
+            light_snap["global_day_night_enabled"] or light_snap["day_night_enabled"]
+        )
+        eff_day_start = (
+            light_snap["global_day_start"]
+            if light_snap["global_day_night_enabled"]
+            else light_snap["day_start"]
+        )
+        eff_day_end = (
+            light_snap["global_day_end"]
+            if light_snap["global_day_night_enabled"]
+            else light_snap["day_end"]
+        )
+        has_flash = bool(light_snap["flash_pins"])
+        next_dt = compute_next_capture_at(
+            last_time,
+            interval_h,
+            day_start=eff_day_start if eff_dn_enabled else None,
+            day_end=eff_day_end if eff_dn_enabled else None,
+            skip_night=eff_dn_enabled and not has_flash,
+        )
         next_capture_at = format_utc_z(next_dt)
 
     data: dict[str, Any] = {
