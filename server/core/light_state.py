@@ -372,7 +372,8 @@ def get_installation_channel_pins(
 ) -> list[int]:
     """Возвращает список GPIO-пинов света или вспышки установки (1 или 3 пина)."""
     key = inst_flash_pins_key(inst.id) if is_flash else inst_light_pins_key(inst.id)
-    fallback = int(inst.flash_gpio_pin if is_flash else inst.light_gpio_pin)
+    raw_fallback = inst.flash_gpio_pin if is_flash else inst.light_gpio_pin
+    fallback = None if raw_fallback is None else int(raw_fallback)
     raw = _get_setting_value(db, key, settings_cache=settings_cache)
     return parse_pins_setting(raw, fallback)
 
@@ -380,7 +381,7 @@ def get_installation_channel_pins(
 def set_installation_channel_pins(
     db: Session,
     inst_id: int,
-    pins: list[int],
+    pins: list[int] | None,
     *,
     is_flash: bool = False,
     now: datetime | None = None,

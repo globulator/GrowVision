@@ -93,27 +93,51 @@ def parse_gpio_pins(
     )
 
 
-def format_gpio_pins(pins: list[int] | int | str) -> int | str:
-    """Форматирует пины для API-ответа: int если 1 пин, 'R,G,B' если 3 пина."""
-    parsed = parse_gpio_pins(pins)
+def parse_optional_gpio_pins(
+    value: Any,
+    *,
+    field_label: str = "GPIO пин",
+) -> list[int]:
+    """Парсит необязательные GPIO-пины: пустое значение -> [], иначе 1 или 3 уникальных пина."""
+    if value is None:
+        return []
+    if isinstance(value, str) and not value.strip():
+        return []
+    if isinstance(value, (list, tuple)) and len(value) == 0:
+        return []
+    return parse_gpio_pins(value, field_label=field_label)
+
+
+def format_gpio_pins(pins: list[int] | int | str | None) -> int | str | None:
+    """Форматирует пины для API-ответа: None если пусто, int если 1 пин, 'R,G,B' если 3 пина."""
+    parsed = parse_optional_gpio_pins(pins)
+    if not parsed:
+        return None
     if len(parsed) == 1:
         return parsed[0]
     return ",".join(str(p) for p in parsed)
 
 
-def serialize_pins_setting(pins: list[int]) -> str:
-    """Сериализует список пинов для SystemSetting."""
-    parsed = parse_gpio_pins(pins)
+def serialize_pins_setting(pins: list[int] | None) -> str:
+    """Сериализует список пинов для SystemSetting (пустой список -> '')."""
+    parsed = parse_optional_gpio_pins(pins)
+    if not parsed:
+        return ""
     return ",".join(str(p) for p in parsed)
 
 
-def parse_pins_setting(raw: str | None, fallback_pin: int) -> list[int]:
-    """Читает список пинов из SystemSetting с безопасным фолбэком на [fallback_pin]."""
-    if raw is not None and str(raw).strip():
+def parse_pins_setting(raw: str | None, fallback_pin: int | None) -> list[int]:
+    """Читает список пинов из SystemSetting; пустая строка означает явно очищенный канал."""
+    if raw is not None:
+        stripped = str(raw).strip()
+        if not stripped:
+            return []
         try:
-            return parse_gpio_pins(str(raw).strip())
+            return parse_gpio_pins(stripped)
         except ValueError:
             pass
+    if fallback_pin is None:
+        return []
     return [int(fallback_pin)]
 
 

@@ -73,17 +73,61 @@ function syncPinModeGroup(channel, mode, disabled) {
   });
 }
 
+function hasConfiguredChannelPins(unit, isFlash) {
+  if (!unit) return false;
+  const pins = isFlash ? unit.flash_pins : unit.light_pins;
+  if (Array.isArray(pins)) return pins.length > 0;
+  const raw = isFlash ? unit.flash_gpio_pin : unit.light_gpio_pin;
+  return raw !== null && raw !== undefined && String(raw).trim() !== '';
+}
+
+function isChannelPinConfiguredNow(unit, isFlash) {
+  if (currentRole === 'developer') {
+    const input = document.getElementById(
+      isFlash ? 'unit-editor-flash-pin' : 'unit-editor-light-pin'
+    );
+    if (input) {
+      return input.value.trim().length > 0;
+    }
+  }
+  return hasConfiguredChannelPins(unit, isFlash);
+}
+
+function syncPinClearButtons() {
+  const isDev = currentRole === 'developer';
+  const isArchived = Boolean(editingUnit && editingUnit.is_archived);
+  [
+    ['unit-editor-light-pin', 'unit-editor-light-pin-clear'],
+    ['unit-editor-flash-pin', 'unit-editor-flash-pin-clear'],
+  ].forEach(([inputId, btnId]) => {
+    const input = document.getElementById(inputId);
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    const hasVal = Boolean(input && input.value.trim().length > 0);
+    btn.classList.toggle('hidden', !isDev || isArchived || !hasVal);
+  });
+}
+
 function syncAllPinModeGroups() {
   const isDev = currentRole === 'developer';
   const isArchived = Boolean(editingUnit && editingUnit.is_archived);
-  const disabled = !isDev || isArchived;
-  syncPinModeGroup('light', lightPinMode, disabled);
-  syncPinModeGroup('flash', flashPinMode, disabled);
+  const lightDisabled = !isDev || isArchived || !isChannelPinConfiguredNow(editingUnit, false);
+  const flashDisabled = !isDev || isArchived || !isChannelPinConfiguredNow(editingUnit, true);
+  syncPinModeGroup('light', lightPinMode, lightDisabled);
+  syncPinModeGroup('flash', flashPinMode, flashDisabled);
+  const lightGroup = document.getElementById('unit-editor-light-pin-mode-group');
+  const flashGroup = document.getElementById('unit-editor-flash-pin-mode-group');
+  if (lightGroup) lightGroup.classList.toggle('is-disabled', lightDisabled);
+  if (flashGroup) flashGroup.classList.toggle('is-disabled', flashDisabled);
+  syncPinClearButtons();
 }
 
-export function parseGpioPinsInput(rawValue, label = 'GPIO пин') {
+export function parseGpioPinsInput(rawValue, label = 'GPIO пин', { optional = false } = {}) {
   const raw = String(rawValue ?? '').trim();
   if (!raw) {
+    if (optional) {
+      return { pins: [], formatted: null };
+    }
     return { error: `${label}: укажите 1 пин (0..53) или 3 уникальных пина (через пробел, запятую или ';')` };
   }
   if (/-\s*\d/.test(raw) || !PIN_ALLOWED_CHARS_RE.test(raw)) {
@@ -572,7 +616,7 @@ function toggleDayNightPanel() {
   if (dnHeader) dnHeader.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
 }
 
-function syncUnitChannelExtras(isFlash, unit, isLocked, isArchived, effState) {
+function syncUnitChannelExtras(isFlash, unit, isLocked, isArchived, effState, hasPin = true) {
   const prefix = isFlash ? 'unit-editor-flash' : 'unit-editor-light';
   const modeBadge = document.getElementById(`${prefix}-mode-badge`);
   const testBtn = document.getElementById(`${prefix}-test-btn`);
@@ -588,10 +632,10 @@ function syncUnitChannelExtras(isFlash, unit, isLocked, isArchived, effState) {
     modeBadge.classList.toggle('is-pwm', pinMode === 'pwm');
   }
   if (testBtn) {
-    testBtn.disabled = isArchived;
+    testBtn.disabled = isArchived || !hasPin;
   }
 
-  const showBrightness = pinMode === 'pwm' && !isArchived && !isLocked;
+  const showBrightness = hasPin && pinMode === 'pwm' && !isArchived && !isLocked;
   if (brightnessRow) {
     brightnessRow.classList.toggle('hidden', !showBrightness);
   }
@@ -665,31 +709,47 @@ function syncUnitLightControls(unit) {
     Boolean(unit.day_night_locked) ||
     Boolean(unit.global_day_night_enabled) ||
     (unit.global_light_mode !== undefined && unit.global_light_mode !== 'default');
+  const lightHasPin = isChannelPinConfiguredNow(unit, false);
+  const flashHasPin = isChannelPinConfiguredNow(unit, true);
   const lightLocked = Boolean(unit.light_locked) || dayNightLocked || instDnEnabled;
   const flashLocked =
     Boolean(unit.flash_locked) ||
     (unit.global_flash_mode !== undefined && unit.global_flash_mode !== 'default');
 
+  if (lightCard) lightCard.classList.toggle('is-unconfigured', !lightHasPin);
+  if (flashCard) flashCard.classList.toggle('is-unconfigured', !flashHasPin);
+
   if (lightToggle) {
-    lightToggle.checked = indLight;
-    lightToggle.disabled = lightLocked || isArchived;
+    lightToggle.checked = lightHasPin ? indLight : false;
+    lightToggle.disabled = !lightHasPin || lightLocked || isArchived;
   }
   if (lightLockedEl) {
-    lightLockedEl.textContent =
-      unit.light_lock_reason || (dayNightLocked ? 'Заблокировано' : 'Световой день');
-    lightLockedEl.classList.toggle('hidden', !lightLocked);
+    if (!lightHasPin) {
+      lightLockedEl.textContent = 'Пин не задан';
+      lightLockedEl.classList.remove('hidden');
+    } else {
+      lightLockedEl.textContent =
+        unit.light_lock_reason || (dayNightLocked ? 'Заблокировано' : 'Световой день');
+      lightLockedEl.classList.toggle('hidden', !lightLocked);
+    }
   }
 
   if (flashToggle) {
-    flashToggle.checked = indFlash;
-    flashToggle.disabled = flashLocked || isArchived;
+    flashToggle.checked = flashHasPin ? indFlash : false;
+    flashToggle.disabled = !flashHasPin || flashLocked || isArchived;
   }
   if (flashLockedEl) {
-    flashLockedEl.classList.toggle('hidden', !flashLocked);
+    if (!flashHasPin) {
+      flashLockedEl.textContent = 'Пин не задан';
+      flashLockedEl.classList.remove('hidden');
+    } else {
+      flashLockedEl.textContent = 'Заблокировано';
+      flashLockedEl.classList.toggle('hidden', !flashLocked);
+    }
   }
 
-  syncUnitChannelExtras(false, unit, lightLocked, isArchived, indLight);
-  syncUnitChannelExtras(true, unit, flashLocked, isArchived, indFlash);
+  syncUnitChannelExtras(false, unit, lightLocked, isArchived, indLight, lightHasPin);
+  syncUnitChannelExtras(true, unit, flashLocked, isArchived, indFlash, flashHasPin);
 
   if (dnLockedEl) {
     dnLockedEl.textContent = 'Заблокировано';
@@ -806,6 +866,10 @@ async function handleUnitDayNightChange({ toggleChanged = false } = {}) {
 
 async function handleUnitLightToggle(isFlash) {
   if (!editingUnit || currentRole !== 'developer' || editingUnit.is_archived) return;
+  if (!isChannelPinConfiguredNow(editingUnit, isFlash)) {
+    syncUnitLightControls(editingUnit);
+    return;
+  }
   const toggle = document.getElementById(
     isFlash ? 'unit-editor-flash-toggle' : 'unit-editor-light-toggle'
   );
@@ -938,6 +1002,7 @@ function scheduleUnitBrightnessSend(channel, rawValue, { immediate = false } = {
 async function handleUnitChannelTest(channel) {
   if (!editingUnit || currentRole !== 'developer' || editingUnit.is_archived) return;
   const isFlash = channel === 'flash';
+  if (!isChannelPinConfiguredNow(editingUnit, isFlash)) return;
   const btn = document.getElementById(
     isFlash ? 'unit-editor-flash-test-btn' : 'unit-editor-light-test-btn'
   );
@@ -960,7 +1025,10 @@ async function handleUnitChannelTest(channel) {
   } finally {
     if (btn) {
       btn.textContent = origText;
-      btn.disabled = !editingUnit || Boolean(editingUnit.is_archived);
+      btn.disabled =
+        !editingUnit ||
+        Boolean(editingUnit.is_archived) ||
+        !isChannelPinConfiguredNow(editingUnit, isFlash);
     }
   }
 }
@@ -1036,15 +1104,19 @@ async function openUnitModal(unit = null) {
   if (cultureInput) cultureInput.value = editingUnit ? editingUnit.culture_name || '' : '';
   if (lightPinInput) {
     lightPinInput.value =
-      editingUnit && editingUnit.light_gpio_pin !== undefined
+      editingUnit &&
+      editingUnit.light_gpio_pin !== null &&
+      editingUnit.light_gpio_pin !== undefined
         ? String(editingUnit.light_gpio_pin)
-        : '17';
+        : '';
   }
   if (flashPinInput) {
     flashPinInput.value =
-      editingUnit && editingUnit.flash_gpio_pin !== undefined
+      editingUnit &&
+      editingUnit.flash_gpio_pin !== null &&
+      editingUnit.flash_gpio_pin !== undefined
         ? String(editingUnit.flash_gpio_pin)
-        : '27';
+        : '';
   }
   if (delayInput) {
     delayInput.value =
@@ -1223,15 +1295,15 @@ async function handleSaveSubmit(e) {
     intervalVal = parsed;
   }
 
-  let lightPinVal = editingUnit ? editingUnit.light_gpio_pin : 17;
-  let flashPinVal = editingUnit ? editingUnit.flash_gpio_pin : 27;
+  let lightPinVal = editingUnit ? (editingUnit.light_gpio_pin ?? null) : null;
+  let flashPinVal = editingUnit ? (editingUnit.flash_gpio_pin ?? null) : null;
   if (isDev && (!editingUnit || !editingUnit.is_archived)) {
-    const parsedLight = parseGpioPinsInput(rawLightPin, 'GPIO пин света');
+    const parsedLight = parseGpioPinsInput(rawLightPin, 'GPIO пин света', { optional: true });
     if (parsedLight.error) {
       showEditorError(parsedLight.error);
       return;
     }
-    const parsedFlash = parseGpioPinsInput(rawFlashPin, 'GPIO пин вспышки');
+    const parsedFlash = parseGpioPinsInput(rawFlashPin, 'GPIO пин вспышки', { optional: true });
     if (parsedFlash.error) {
       showEditorError(parsedFlash.error);
       return;
@@ -1285,15 +1357,19 @@ async function handleSaveSubmit(e) {
         patchPayload.aruco_size_mm = arucoVal;
         if (!editingUnit.is_archived) {
           const curLightNorm = parseGpioPinsInput(
-            String(editingUnit.light_gpio_pin ?? '')
+            editingUnit.light_gpio_pin ?? '',
+            'GPIO пин света',
+            { optional: true }
           ).formatted;
           const curFlashNorm = parseGpioPinsInput(
-            String(editingUnit.flash_gpio_pin ?? '')
+            editingUnit.flash_gpio_pin ?? '',
+            'GPIO пин вспышки',
+            { optional: true }
           ).formatted;
-          if (String(lightPinVal) !== String(curLightNorm)) {
+          if (String(lightPinVal ?? '') !== String(curLightNorm ?? '')) {
             patchPayload.light_gpio_pin = lightPinVal;
           }
-          if (String(flashPinVal) !== String(curFlashNorm)) {
+          if (String(flashPinVal ?? '') !== String(curFlashNorm ?? '')) {
             patchPayload.flash_gpio_pin = flashPinVal;
           }
           patchPayload.light_pin_mode = lightPinMode;
@@ -1519,17 +1595,27 @@ export function initUnitEditor() {
     }
 
     const pinInput = document.getElementById(pinInputId);
+    const pinClearBtn = document.getElementById(`${pinInputId}-clear`);
+    if (pinClearBtn && pinInput) {
+      pinClearBtn.addEventListener('click', () => {
+        if (pinInput.disabled) return;
+        pinInput.value = '';
+        pinInput.dispatchEvent(new Event('input', { bubbles: true }));
+        pinInput.focus();
+      });
+    }
     if (pinInput) {
       pinInput.addEventListener('input', () => {
         const isThree = isRawThreePinInput(pinInput.value);
         if (!editingUnit) {
           const isManual = channel === 'flash' ? flashPinModeManual : lightPinModeManual;
-          if (isManual) return;
-          const autoMode = isThree ? 'pwm' : 'relay';
-          if (channel === 'flash') {
-            flashPinMode = autoMode;
-          } else {
-            lightPinMode = autoMode;
+          if (!isManual) {
+            const autoMode = isThree ? 'pwm' : 'relay';
+            if (channel === 'flash') {
+              flashPinMode = autoMode;
+            } else {
+              lightPinMode = autoMode;
+            }
           }
           syncAllPinModeGroups();
           return;
@@ -1539,9 +1625,14 @@ export function initUnitEditor() {
         } else {
           editingUnit.light_is_rgb = isThree;
         }
+        syncAllPinModeGroups();
         syncUnitLightControls(editingUnit);
-        if (activeColorChannel === channel && isThree) {
-          syncColorPanelMode(channel);
+        if (activeColorChannel === channel) {
+          if (isThree) {
+            syncColorPanelMode(channel);
+          } else {
+            closeColorPanel();
+          }
         }
       });
     }

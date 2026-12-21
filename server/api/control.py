@@ -535,6 +535,11 @@ async def _execute_light_control(
 
     snap = get_installation_light_snapshot(db, inst)
     channel_pins = snap["flash_pins"] if is_flash else snap["light_pins"]
+    if not channel_pins:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Для этого канала не настроен GPIO-пин",
+        )
     saved_color = snap["flash_color"] if is_flash else snap["light_color"]
     pin_mode = snap["flash_pin_mode"] if is_flash else snap["light_pin_mode"]
     saved_brightness = (
@@ -604,7 +609,7 @@ async def _execute_light_control(
                 .all()
             ):
                 other_pins = get_installation_channel_pins(db, other, is_flash=is_flash)
-                if other_pins == channel_pins:
+                if other_pins and other_pins == channel_pins:
                     set_installation_channel_color(
                         db, other.id, next_color, is_flash=is_flash
                     )
@@ -753,7 +758,7 @@ async def control_relay_test(
     channels_payload: list[dict[str, Any]] = []
     for t_inst in target_insts:
         t_snap = get_installation_light_snapshot(db, t_inst)
-        if selected_channel in ("all", "light"):
+        if selected_channel in ("all", "light") and t_snap["light_pins"]:
             channels_payload.append(
                 {
                     "installation_id": t_inst.id,
@@ -765,7 +770,7 @@ async def control_relay_test(
                     "brightness": t_snap["light_brightness"],
                 }
             )
-        if selected_channel in ("all", "flash"):
+        if selected_channel in ("all", "flash") and t_snap["flash_pins"]:
             channels_payload.append(
                 {
                     "installation_id": t_inst.id,
@@ -777,6 +782,12 @@ async def control_relay_test(
                     "brightness": t_snap["flash_brightness"],
                 }
             )
+
+    if not channels_payload:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Нет настроенных GPIO-пинов для теста",
+        )
 
     cmd = EdgeCommand(
         command_type="RELAY_TEST",
@@ -1046,9 +1057,10 @@ def _build_relays_snapshot(db: Session) -> dict[str, Any]:
     capture_delay_sec = (
         float(delay_setting.value) if delay_setting and delay_setting.value else 1.5
     )
+    light_pins_items = [item for item in installations_relays if item["light_pins"]]
     light_state = (
-        any(item["light_state"] for item in installations_relays)
-        if installations_relays
+        any(item["light_state"] for item in light_pins_items)
+        if light_pins_items
         else (
             global_day_night["is_day"]
             if global_day_night["enabled"]
@@ -1058,7 +1070,7 @@ def _build_relays_snapshot(db: Session) -> dict[str, Any]:
     flash_pins_items = [
         item
         for item in installations_relays
-        if set(item["flash_pins"]) != set(item["light_pins"])
+        if item["flash_pins"] and set(item["flash_pins"]) != set(item["light_pins"])
     ]
     flash_state = any(item["flash_state"] for item in flash_pins_items)
 

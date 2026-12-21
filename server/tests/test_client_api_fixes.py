@@ -117,7 +117,7 @@ def test_patch_installations_nulls_and_aruco(test_env):
     inst_id = r_create.json()["id"]
 
     # Передача явного null для обязательных полей -> 422
-    for field_name in ("name", "culture_name", "light_gpio_pin", "flash_gpio_pin"):
+    for field_name in ("name", "culture_name"):
         r_null = client.patch(
             f"/api/installations/{inst_id}",
             headers=headers,

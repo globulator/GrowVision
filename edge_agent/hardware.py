@@ -22,6 +22,7 @@ from shared.pins import (
     normalize_hex_color,
     parse_gpio_pins,
     rainbow_hex_steps,
+    parse_optional_gpio_pins,
 )
 from shared.schemas import DetectedCamera, HeartbeatHardware
 
@@ -1294,8 +1295,8 @@ class HardwareManager:
 
     def begin_capture_pins(
         self,
-        light_pin: int | list[int],
-        flash_pin: int | list[int],
+        light_pin: int | list[int] | None,
+        flash_pin: int | list[int] | None,
         *,
         light_color: str | None = None,
         flash_color: str | None = None,
@@ -1304,22 +1305,25 @@ class HardwareManager:
         light_brightness: int | None = None,
         flash_brightness: int | None = None,
     ) -> None:
-        """Фиксирует начало захвата кадра для пинов света и вспышки (1 или 3 RGB пина)."""
-        l_pins = parse_gpio_pins(light_pin)
-        f_pins = parse_gpio_pins(flash_pin)
+        """Фиксирует начало захвата кадра для пинов света и вспышки (каждый канал необязателен)."""
+        l_pins = parse_optional_gpio_pins(light_pin)
+        f_pins = parse_optional_gpio_pins(flash_pin)
+        if not l_pins and not f_pins:
+            return
         with self._light_state_lock:
-            self._init_desired_channel_on_capture(
-                l_pins,
-                role="light",
-                default_state=True,
-                color=light_color,
-                pin_mode=light_pin_mode,
-                brightness=light_brightness,
-            )
-            for p in l_pins:
-                self._capturing_pins[p] = self._capturing_pins.get(p, 0) + 1
+            if l_pins:
+                self._init_desired_channel_on_capture(
+                    l_pins,
+                    role="light",
+                    default_state=True,
+                    color=light_color,
+                    pin_mode=light_pin_mode,
+                    brightness=light_brightness,
+                )
+                for p in l_pins:
+                    self._capturing_pins[p] = self._capturing_pins.get(p, 0) + 1
 
-            if set(f_pins) != set(l_pins):
+            if f_pins and set(f_pins) != set(l_pins):
                 self._init_desired_channel_on_capture(
                     f_pins,
                     role="flash",
@@ -1334,8 +1338,8 @@ class HardwareManager:
 
     def end_capture_pins(
         self,
-        light_pin: int | list[int],
-        flash_pin: int | list[int],
+        light_pin: int | list[int] | None,
+        flash_pin: int | list[int] | None,
         *,
         light_pin_mode: str | None = None,
         flash_pin_mode: str | None = None,
@@ -1343,42 +1347,45 @@ class HardwareManager:
         flash_brightness: int | None = None,
     ) -> dict[int, bool]:
         """Снимает отметку захвата и возвращает пины в актуальное целевое состояние, режим, яркость и HEX-цвет."""
-        l_pins = parse_gpio_pins(light_pin)
-        f_pins = parse_gpio_pins(flash_pin)
+        l_pins = parse_optional_gpio_pins(light_pin)
+        f_pins = parse_optional_gpio_pins(flash_pin)
         applied: dict[int, bool] = {}
+        if not l_pins and not f_pins:
+            return applied
         with self._light_state_lock:
-            for p in l_pins:
-                cnt = self._capturing_pins.get(p, 0) - 1
-                if cnt <= 0:
-                    self._capturing_pins.pop(p, None)
-                else:
-                    self._capturing_pins[p] = cnt
-
-            if all(self._capturing_pins.get(p, 0) == 0 for p in l_pins):
-                l_key = tuple(l_pins)
-                target_l_state = bool(self._desired_pin_states.get(l_pins[0], True))
-                target_l_mode = self._channel_modes.get(
-                    l_key, _normalize_pin_mode(light_pin_mode, len(l_pins))
-                )
-                target_l_brightness = self._desired_channel_brightness.get(
-                    l_key, _normalize_brightness(light_brightness)
-                )
-                target_l_color = self._desired_channel_colors.get(
-                    l_key, DEFAULT_COLOR_HEX
-                )
-                self._apply_channel_pins(
-                    l_pins,
-                    target_l_state,
-                    color=target_l_color,
-                    pin_mode=target_l_mode,
-                    brightness=target_l_brightness,
-                    role=self._pin_roles.get(l_pins[0], "light"),
-                    source="capture_restore",
-                )
+            if l_pins:
                 for p in l_pins:
-                    applied[p] = target_l_state
+                    cnt = self._capturing_pins.get(p, 0) - 1
+                    if cnt <= 0:
+                        self._capturing_pins.pop(p, None)
+                    else:
+                        self._capturing_pins[p] = cnt
 
-            if set(f_pins) != set(l_pins):
+                if all(self._capturing_pins.get(p, 0) == 0 for p in l_pins):
+                    l_key = tuple(l_pins)
+                    target_l_state = bool(self._desired_pin_states.get(l_pins[0], True))
+                    target_l_mode = self._channel_modes.get(
+                        l_key, _normalize_pin_mode(light_pin_mode, len(l_pins))
+                    )
+                    target_l_brightness = self._desired_channel_brightness.get(
+                        l_key, _normalize_brightness(light_brightness)
+                    )
+                    target_l_color = self._desired_channel_colors.get(
+                        l_key, DEFAULT_COLOR_HEX
+                    )
+                    self._apply_channel_pins(
+                        l_pins,
+                        target_l_state,
+                        color=target_l_color,
+                        pin_mode=target_l_mode,
+                        brightness=target_l_brightness,
+                        role=self._pin_roles.get(l_pins[0], "light"),
+                        source="capture_restore",
+                    )
+                    for p in l_pins:
+                        applied[p] = target_l_state
+
+            if f_pins and set(f_pins) != set(l_pins):
                 for p in f_pins:
                     if p in l_pins:
                         continue
@@ -1417,15 +1424,17 @@ class HardwareManager:
 
     def set_light(
         self,
-        pin: int | list[int],
+        pin: int | list[int] | None,
         state: bool,
         source: str = "manual",
         color: str | None = None,
         pin_mode: str | None = None,
         brightness: int | None = None,
     ) -> None:
-        """Управляет основным светом (1 пин или 3 пина RGB)."""
-        pins = parse_gpio_pins(pin)
+        """Управляет основным светом (1 пин, 3 пина RGB или no-op при пустом канале)."""
+        pins = parse_optional_gpio_pins(pin)
+        if not pins:
+            return
         if source in self._TRANSIENT_GPIO_SOURCES:
             with self._light_state_lock:
                 key = tuple(pins)
@@ -1465,15 +1474,17 @@ class HardwareManager:
 
     def set_flash(
         self,
-        pin: int | list[int],
+        pin: int | list[int] | None,
         state: bool,
         source: str = "manual",
         color: str | None = None,
         pin_mode: str | None = None,
         brightness: int | None = None,
     ) -> None:
-        """Управляет вспышкой (1 пин или 3 пина RGB)."""
-        pins = parse_gpio_pins(pin)
+        """Управляет вспышкой (1 пин, 3 пина RGB или no-op при пустом канале)."""
+        pins = parse_optional_gpio_pins(pin)
+        if not pins:
+            return
         if source in self._TRANSIENT_GPIO_SOURCES:
             with self._light_state_lock:
                 key = tuple(pins)
@@ -2349,8 +2360,8 @@ class HardwareManager:
     def capture_frame_with_sequence(
         self,
         camera_hardware_id: str,
-        light_pin: int | list[int],
-        flash_pin: int | list[int],
+        light_pin: int | list[int] | None,
+        flash_pin: int | list[int] | None,
         warmup_frames: int = 5,
         switch_delay_ms: int = 200,
         capture_delay_sec: float = 0.0,
@@ -2372,21 +2383,24 @@ class HardwareManager:
           4. Захват кадра с автоподбором и умным прогревом.
           5. Гарантированный возврат в актуальное целевое состояние, режим, яркость и HEX-цвет в finally.
         """
-        l_pins = parse_gpio_pins(light_pin)
-        f_pins = parse_gpio_pins(flash_pin)
-        same_pins = set(l_pins) == set(f_pins)
-        self.begin_capture_pins(
-            l_pins,
-            f_pins,
-            light_color=light_color,
-            flash_color=flash_color,
-            light_pin_mode=light_pin_mode,
-            flash_pin_mode=flash_pin_mode,
-            light_brightness=light_brightness,
-            flash_brightness=flash_brightness,
-        )
+        l_pins = parse_optional_gpio_pins(light_pin)
+        f_pins = parse_optional_gpio_pins(flash_pin)
+        has_light = bool(l_pins)
+        has_flash = bool(f_pins)
+        same_pins = has_light and has_flash and (set(l_pins) == set(f_pins))
+        if has_light or has_flash:
+            self.begin_capture_pins(
+                l_pins,
+                f_pins,
+                light_color=light_color,
+                flash_color=flash_color,
+                light_pin_mode=light_pin_mode,
+                flash_pin_mode=flash_pin_mode,
+                light_brightness=light_brightness,
+                flash_brightness=flash_brightness,
+            )
         try:
-            if not same_pins:
+            if has_light and has_flash and not same_pins:
                 self.set_light(
                     l_pins,
                     False,
@@ -2402,7 +2416,7 @@ class HardwareManager:
                     pin_mode=flash_pin_mode,
                     brightness=flash_brightness,
                 )
-            else:
+            elif same_pins:
                 self.set_light(
                     l_pins,
                     True,
@@ -2411,11 +2425,23 @@ class HardwareManager:
                     pin_mode=light_pin_mode,
                     brightness=light_brightness,
                 )
+            elif has_flash:
+                self.set_flash(
+                    f_pins,
+                    True,
+                    source="capture_warmup",
+                    color=DEFAULT_COLOR_HEX,
+                    pin_mode=flash_pin_mode,
+                    brightness=flash_brightness,
+                )
+            # Если задан только свет (без вспышки) — не выключаем его; если оба пусты — GPIO не трогаем
 
             # В mock-режиме исключаем искусственные задержки стабилизации
             if self.mode != "mock":
                 switch_pause = (
-                    max(0.5, switch_delay_ms / 1000.0) if not same_pins else 0.5
+                    max(0.5, switch_delay_ms / 1000.0)
+                    if (has_light and has_flash and not same_pins)
+                    else (0.5 if has_flash else 0.0)
                 )
                 total_delay = switch_pause + max(0.0, float(capture_delay_sec))
                 if total_delay > 0:
@@ -2428,14 +2454,15 @@ class HardwareManager:
                 frame_index=frame_index,
             )
         finally:
-            self.end_capture_pins(
-                l_pins,
-                f_pins,
-                light_pin_mode=light_pin_mode,
-                flash_pin_mode=flash_pin_mode,
-                light_brightness=light_brightness,
-                flash_brightness=flash_brightness,
-            )
+            if has_light or has_flash:
+                self.end_capture_pins(
+                    l_pins,
+                    f_pins,
+                    light_pin_mode=light_pin_mode,
+                    flash_pin_mode=flash_pin_mode,
+                    light_brightness=light_brightness,
+                    flash_brightness=flash_brightness,
+                )
 
     def cleanup(self) -> None:
         """Безопасный сброс и очистка используемых ресурсов GPIO и PWM."""
