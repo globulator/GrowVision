@@ -663,6 +663,7 @@ button {
   text-align: center;
   font-size: 0.85rem;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .gallery-slider-wrapper {
@@ -686,7 +687,7 @@ button {
   flex-direction: column;
   align-items: stretch;
   gap: 12px;
-  padding-top: 4px;
+  padding: 4px 0 18px;
 }
 
 .playback-buttons-group {
@@ -738,10 +739,15 @@ button {
   white-space: nowrap;
 }
 
-.duration-label {
+.duration-label,
+.duration-unit {
   font-size: 0.85rem;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.duration-unit {
+  margin-left: -2px;
 }
 
 .duration-input {
@@ -749,6 +755,7 @@ button {
   min-height: 38px;
   padding: 0 8px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .btn-download {
@@ -1252,9 +1259,10 @@ button.rotating svg,
 
 /* ================== Галерея: Длительность и FPS ================== */
 .duration-control {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: nowrap;
   flex-shrink: 0;
   min-width: 0;
@@ -1273,13 +1281,20 @@ button.rotating svg,
 }
 
 .fps-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  min-height: 30px;
   color: #10b981;
   font-weight: 600;
   background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.3);
   padding: 4px 8px;
   border-radius: 6px;
   font-size: 0.78rem;
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -1295,6 +1310,14 @@ button.rotating svg,
   font-size: 0.75rem;
   line-height: 1.2;
   white-space: nowrap;
+}
+
+.duration-control .fps-warning,
+.duration-control .form-error-inline {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  pointer-events: none;
 }
 
 /* ================== Тематические медиа-заглушки ================== */
@@ -4772,12 +4795,18 @@ input[type="number"] {
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    gap: 10px;
+    gap: 20px;
   }
 
   .duration-control {
     justify-content: center;
     flex-wrap: wrap;
+  }
+
+  .duration-control .fps-warning,
+  .duration-control .form-error-inline {
+    left: 50%;
+    transform: translateX(-50%);
   }
 
   .gallery-action-buttons {
