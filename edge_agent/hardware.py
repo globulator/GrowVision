@@ -2350,7 +2350,17 @@ class HardwareManager:
                 f"{final_luma if final_luma is not None else 0.0:.1f}, Время: {elapsed:.2f} с"
             )
 
-            success, enc_frame = cv2.imencode(".jpg", target_frame)
+            if target_frame is not None and target_frame.shape[0] > 720:
+                _fh, _fw = target_frame.shape[:2]
+                _scale = 720.0 / float(_fh)
+                target_frame = cv2.resize(
+                    target_frame,
+                    (max(1, round(_fw * _scale)), 720),
+                    interpolation=cv2.INTER_AREA,
+                )
+            success, enc_frame = cv2.imencode(
+                ".jpg", target_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85]
+            )
             if not success:
                 raise RuntimeError("Ошибка кодирования кадра в JPEG")
             return enc_frame.tobytes()

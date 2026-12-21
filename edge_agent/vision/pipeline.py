@@ -202,7 +202,7 @@ def _postprocess_onnx_mask(
     thr = max(0.05, min(0.95, float(threshold)))
     bin_mask_full = (prob_full > thr).astype(_v.np.uint8) * 255
 
-    kernel_open = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (3, 3))
+    kernel_open = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (5, 5))
     kernel_close = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (5, 5))
     bin_mask_full = _v.cv2.morphologyEx(
         bin_mask_full, _v.cv2.MORPH_OPEN, kernel_open, iterations=1
@@ -1125,7 +1125,7 @@ class VisionPipeline:
             mask = _v.cv2.inRange(hsv, lower_green, upper_green)
 
             # Морфологическая очистка: удаление мелкого шума (OPEN 3x3) и склейка разрывов внутри куста (CLOSE)
-            kernel_open = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (3, 3))
+            kernel_open = _v.cv2.getStructuringElement(_v.cv2.MORPH_ELLIPSE, (5, 5))
             mask = _v.cv2.morphologyEx(
                 mask, _v.cv2.MORPH_OPEN, kernel_open, iterations=1
             )
