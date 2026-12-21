@@ -119,7 +119,7 @@ def measure_contour_metrics(
                 ref_cm2 = area_px * (fallback_mm_per_px**2) / 100.0
                 if ref_cm2 > 0:
                     ratio = cand_cm2 / ref_cm2
-                    if ratio > 1.8 or ratio < (1.0 / 1.8):
+                    if ratio > 1.25 or ratio < (1.0 / 1.25):
                         ratio_ok = False
             if (
                 ratio_ok
