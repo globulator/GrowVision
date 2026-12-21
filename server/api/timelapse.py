@@ -1,3 +1,4 @@
+import statistics
 import subprocess
 import tempfile
 from datetime import UTC
@@ -82,6 +83,24 @@ def get_timelapse_frames(
 
     captures = query.order_by(Capture.captured_at.asc(), Capture.id.asc()).all()
 
+    inst_aruco_values = [
+        float(c.aruco_area_px)
+        for c in captures
+        if c.aruco_area_px is not None and float(c.aruco_area_px) > 0
+    ]
+    inst_median_aruco_px: float | None = (
+        float(statistics.median(inst_aruco_values)) if inst_aruco_values else None
+    )
+    cam_aruco_values: dict[int, list[float]] = {}
+    for c in captures:
+        if c.camera_id is not None and c.aruco_area_px is not None and float(c.aruco_area_px) > 0:
+            cam_aruco_values.setdefault(int(c.camera_id), []).append(float(c.aruco_area_px))
+    cam_median_aruco_px: dict[int, float] = {
+        cam_id: float(statistics.median(vals))
+        for cam_id, vals in cam_aruco_values.items()
+        if vals
+    }
+
     frames = []
     for cap in captures:
         measurements = list(cap.plant_measurements or [])
@@ -91,14 +110,24 @@ def get_timelapse_frames(
             round(total_area_px / plants_count, 1) if plants_count > 0 else 0.0
         )
 
-        has_aruco_marker = (
-            cap.aruco_area_px is not None and float(cap.aruco_area_px) > 0
+        own_aruco_px = (
+            float(cap.aruco_area_px)
+            if cap.aruco_area_px is not None and float(cap.aruco_area_px) > 0
+            else None
         )
+        cam_median = (
+            cam_median_aruco_px.get(int(cap.camera_id))
+            if cap.camera_id is not None
+            else None
+        )
+        effective_aruco_px = cam_median if cam_median is not None else inst_median_aruco_px
+
+        has_aruco_marker = own_aruco_px is not None
         has_persp_cm2 = plants_count > 0 and all(
             m.area_cm2 is not None for m in measurements
         )
         has_ratio_cal = inst.aruco_size_mm is not None and float(inst.aruco_size_mm) > 0
-        has_aruco = bool(has_aruco_marker and (has_persp_cm2 or has_ratio_cal))
+        has_aruco = bool(has_aruco_marker and (has_ratio_cal or has_persp_cm2))
 
         total_area_cm2: float | None = None
         avg_area_cm2: float | None = None
@@ -106,6 +135,12 @@ def get_timelapse_frames(
             if plants_count == 0:
                 total_area_cm2 = 0.0
                 avg_area_cm2 = 0.0
+            elif has_ratio_cal and effective_aruco_px is not None:
+                scale = (float(inst.aruco_size_mm) / 10.0) ** 2
+                total_area_cm2 = round(
+                    total_area_px * scale / effective_aruco_px, 2
+                )
+                avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
             elif has_persp_cm2:
                 total_area_cm2 = round(
                     sum(
@@ -114,12 +149,6 @@ def get_timelapse_frames(
                         if m.area_cm2 is not None
                     ),
                     2,
-                )
-                avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
-            else:
-                scale = (float(inst.aruco_size_mm) / 10.0) ** 2
-                total_area_cm2 = round(
-                    total_area_px * scale / float(cap.aruco_area_px), 2
                 )
                 avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
 
@@ -134,7 +163,7 @@ def get_timelapse_frames(
 
         area_display = calculate_capture_area_display(
             measurements,
-            cap.aruco_area_px,
+            effective_aruco_px if has_aruco else None,
             inst.aruco_size_mm,
         )
         frames.append(
