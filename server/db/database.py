@@ -163,3 +163,84 @@ def init_db(target_engine: Engine | None = None) -> None:
                     )
                     conn.execute(text("DETACH DATABASE main_db;"))
                     conn.commit()
+
+    # Миграция SQLite: делаем light_gpio_pin и flash_gpio_pin nullable при сохранении данных и sequence
+    if eng.dialect.name == "sqlite":
+        raw_conn = eng.raw_connection()
+        db_conn = getattr(raw_conn, "driver_connection", raw_conn)
+        prev_iso = getattr(db_conn, "isolation_level", None)
+        try:
+            db_conn.isolation_level = None
+            cur = db_conn.cursor()
+            rows = cur.execute("PRAGMA table_info(installations);").fetchall()
+            notnull_map = {r[1]: int(r[3]) for r in rows}
+            if notnull_map.get("light_gpio_pin") or notnull_map.get("flash_gpio_pin"):
+                col_names = [r[1] for r in rows]
+                has_seq_table = (
+                    cur.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence';"
+                    ).fetchone()
+                    is not None
+                )
+                seq_row = (
+                    cur.execute(
+                        "SELECT seq FROM sqlite_sequence WHERE name='installations';"
+                    ).fetchone()
+                    if has_seq_table
+                    else None
+                )
+                cur.execute("PRAGMA foreign_keys = OFF;")
+                try:
+                    cur.execute("BEGIN IMMEDIATE;")
+                    cur.execute("DROP TABLE IF EXISTS installations__new;")
+                    cur.execute(
+                        """
+                        CREATE TABLE installations__new (
+                            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                            name VARCHAR(100) NOT NULL UNIQUE,
+                            culture_name VARCHAR(100) NOT NULL,
+                            light_gpio_pin INTEGER,
+                            flash_gpio_pin INTEGER,
+                            aruco_size_mm FLOAT,
+                            capture_delay_sec FLOAT,
+                            is_archived BOOLEAN NOT NULL DEFAULT 0,
+                            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                            CONSTRAINT ck_installations_aruco_size_positive CHECK (aruco_size_mm > 0)
+                        );
+                        """
+                    )
+                    new_cols = [
+                        r[1]
+                        for r in cur.execute(
+                            "PRAGMA table_info(installations__new);"
+                        ).fetchall()
+                    ]
+                    common = [c for c in new_cols if c in col_names]
+                    common_sql = ", ".join(f'"{c}"' for c in common)
+                    cur.execute(
+                        f"INSERT INTO installations__new ({common_sql}) "
+                        f"SELECT {common_sql} FROM installations;"
+                    )
+                    cur.execute("DROP TABLE installations;")
+                    cur.execute(
+                        "ALTER TABLE installations__new RENAME TO installations;"
+                    )
+                    if seq_row is not None:
+                        cur.execute(
+                            "DELETE FROM sqlite_sequence WHERE name='installations';"
+                        )
+                        cur.execute(
+                            "INSERT INTO sqlite_sequence (name, seq) VALUES ('installations', ?);",
+                            (int(seq_row[0]),),
+                        )
+                    cur.execute("COMMIT;")
+                except Exception:
+                    if getattr(db_conn, "in_transaction", False):
+                        cur.execute("ROLLBACK;")
+                    raise
+                finally:
+                    cur.execute("PRAGMA foreign_keys = ON;")
+        finally:
+            with contextlib.suppress(Exception):
+                db_conn.isolation_level = prev_iso
+            raw_conn.close()

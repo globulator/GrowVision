@@ -54,6 +54,7 @@ from shared.pins import (
     parse_gpio_pins,
     validate_brightness,
     validate_light_flash_disjoint,
+    parse_optional_gpio_pins,
 )
 from shared.schedule import compute_next_capture_at
 
@@ -67,8 +68,8 @@ class InstallationCreate(BaseModel):
 
     name: str = Field(..., max_length=100)
     culture_name: str = Field(..., max_length=100)
-    light_gpio_pin: int | str
-    flash_gpio_pin: int | str
+    light_gpio_pin: int | str | None = None
+    flash_gpio_pin: int | str | None = None
     light_color: str | None = None
     flash_color: str | None = None
     light_pin_mode: PinMode | None = None
@@ -87,8 +88,8 @@ class InstallationCreate(BaseModel):
 
     @field_validator("light_gpio_pin", "flash_gpio_pin")
     @classmethod
-    def validate_pins(cls, v: Any, info: ValidationInfo) -> int | str:
-        pins = parse_gpio_pins(v, field_label=info.field_name)
+    def validate_pins(cls, v: Any, info: ValidationInfo) -> int | str | None:
+        pins = parse_optional_gpio_pins(v, field_label=info.field_name)
         return format_gpio_pins(pins)
 
     @field_validator("light_color", "flash_color")
@@ -116,8 +117,12 @@ class InstallationCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_disjoint_pins(self) -> "InstallationCreate":
-        light_pins = parse_gpio_pins(self.light_gpio_pin, field_label="light_gpio_pin")
-        flash_pins = parse_gpio_pins(self.flash_gpio_pin, field_label="flash_gpio_pin")
+        light_pins = parse_optional_gpio_pins(
+            self.light_gpio_pin, field_label="light_gpio_pin"
+        )
+        flash_pins = parse_optional_gpio_pins(
+            self.flash_gpio_pin, field_label="flash_gpio_pin"
+        )
         validate_light_flash_disjoint(light_pins, flash_pins)
         return self
 
@@ -159,11 +164,15 @@ class InstallationPatch(BaseModel):
             raise ValueError(f"Поле {info.field_name} не может быть null")
         return validate_brightness(v)
 
+    @field_validator("light_gpio_pin", "flash_gpio_pin")
+    @classmethod
+    def validate_optional_pins(cls, v: Any, info: ValidationInfo) -> int | str | None:
+        pins = parse_optional_gpio_pins(v, field_label=info.field_name)
+        return format_gpio_pins(pins)
+
     @field_validator(
         "name",
         "culture_name",
-        "light_gpio_pin",
-        "flash_gpio_pin",
         "light_color",
         "flash_color",
         "day_night_enabled",
@@ -178,9 +187,6 @@ class InstallationPatch(BaseModel):
             if not isinstance(v, str) or not v.strip():
                 raise ValueError(f"Поле {info.field_name} не может быть пустым")
             return v.strip()
-        if info.field_name in ("light_gpio_pin", "flash_gpio_pin"):
-            pins = parse_gpio_pins(v, field_label=info.field_name)
-            return format_gpio_pins(pins)
         if info.field_name in ("light_color", "flash_color"):
             return normalize_hex_color(v)
         if info.field_name in ("day_start", "day_end"):
@@ -357,14 +363,14 @@ def serialize_installation(
 
 
 def check_pin_conflicts_and_warnings(
-    light_pins_raw: int | str | list[int],
-    flash_pins_raw: int | str | list[int],
+    light_pins_raw: int | str | list[int] | None,
+    flash_pins_raw: int | str | list[int] | None,
     db: Session,
     exclude_id: int | None = None,
 ) -> list[str]:
     """Проверяет пины внутри одной установки (строго 422 при пересечении) и собирает предупреждения о занятых пинах."""
-    light_pins = parse_gpio_pins(light_pins_raw, field_label="light_gpio_pin")
-    flash_pins = parse_gpio_pins(flash_pins_raw, field_label="flash_gpio_pin")
+    light_pins = parse_optional_gpio_pins(light_pins_raw, field_label="light_gpio_pin")
+    flash_pins = parse_optional_gpio_pins(flash_pins_raw, field_label="flash_gpio_pin")
     try:
         validate_light_flash_disjoint(light_pins, flash_pins)
     except ValueError as exc:
@@ -565,15 +571,19 @@ def create_installation(
     Создание новой установки с валидацией имени и пинов.
     """
     validate_name_uniqueness(body.name, db)
-    light_pins = parse_gpio_pins(body.light_gpio_pin, field_label="light_gpio_pin")
-    flash_pins = parse_gpio_pins(body.flash_gpio_pin, field_label="flash_gpio_pin")
+    light_pins = parse_optional_gpio_pins(
+        body.light_gpio_pin, field_label="light_gpio_pin"
+    )
+    flash_pins = parse_optional_gpio_pins(
+        body.flash_gpio_pin, field_label="flash_gpio_pin"
+    )
     warnings = check_pin_conflicts_and_warnings(light_pins, flash_pins, db)
 
     inst = Installation(
         name=body.name,
         culture_name=body.culture_name,
-        light_gpio_pin=light_pins[0],
-        flash_gpio_pin=flash_pins[0],
+        light_gpio_pin=light_pins[0] if light_pins else None,
+        flash_gpio_pin=flash_pins[0] if flash_pins else None,
         aruco_size_mm=body.aruco_size_mm,
         capture_delay_sec=body.capture_delay_sec,
         is_archived=False,
@@ -683,20 +693,24 @@ def patch_installation(
         cur_light_pins = get_installation_channel_pins(db, inst, is_flash=False)
         cur_flash_pins = get_installation_channel_pins(db, inst, is_flash=True)
         new_light_pins = (
-            parse_gpio_pins(update_data["light_gpio_pin"], field_label="light_gpio_pin")
+            parse_optional_gpio_pins(
+                update_data["light_gpio_pin"], field_label="light_gpio_pin"
+            )
             if "light_gpio_pin" in update_data
             else cur_light_pins
         )
         new_flash_pins = (
-            parse_gpio_pins(update_data["flash_gpio_pin"], field_label="flash_gpio_pin")
+            parse_optional_gpio_pins(
+                update_data["flash_gpio_pin"], field_label="flash_gpio_pin"
+            )
             if "flash_gpio_pin" in update_data
             else cur_flash_pins
         )
         warnings = check_pin_conflicts_and_warnings(
             new_light_pins, new_flash_pins, db, exclude_id=inst.id
         )
-        inst.light_gpio_pin = new_light_pins[0]
-        inst.flash_gpio_pin = new_flash_pins[0]
+        inst.light_gpio_pin = new_light_pins[0] if new_light_pins else None
+        inst.flash_gpio_pin = new_flash_pins[0] if new_flash_pins else None
         set_installation_channel_pins(db, inst.id, new_light_pins, is_flash=False)
         set_installation_channel_pins(db, inst.id, new_flash_pins, is_flash=True)
         target_light_pins = new_light_pins

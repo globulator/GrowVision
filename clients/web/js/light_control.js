@@ -104,6 +104,14 @@ function formatGlobalModeSub(mode, isFlash) {
   return 'По индивидуальным настройкам установок';
 }
 
+function hasChannelPins(item, isFlash) {
+  if (!item) return false;
+  const pins = isFlash ? item.flash_pins : item.light_pins;
+  if (Array.isArray(pins)) return pins.length > 0;
+  const raw = isFlash ? item.flash_gpio_pin : item.light_gpio_pin;
+  return raw !== null && raw !== undefined && String(raw).trim() !== '';
+}
+
 function normalizePinMode(rawMode, isRgb = false) {
   const norm = String(rawMode || '').trim().toLowerCase();
   if (norm === 'pwm' || norm === 'relay') return norm;
@@ -541,7 +549,10 @@ function renderRelaysState(relaysData) {
   const insts = Array.isArray(relaysData && relaysData.installations)
     ? relaysData.installations
     : [];
-  activeInstallationsCount = insts.length;
+  const configuredInsts = insts.filter(
+    (item) => hasChannelPins(item, false) || hasChannelPins(item, true)
+  );
+  activeInstallationsCount = configuredInsts.length;
 
   const mainMode = normalizeLightMode(relaysData && relaysData.global_light_mode);
   const flashMode = normalizeLightMode(relaysData && relaysData.global_flash_mode);
@@ -624,15 +635,22 @@ function renderRelaysState(relaysData) {
   });
 
   if (summaryEl) {
-    summaryEl.textContent =
-      activeInstallationsCount === 0
-        ? 'Активных установок нет. Добавьте установку для управления реле.'
-        : `Активных установок: ${activeInstallationsCount}. Изменения применяются сразу.`;
+    if (insts.length === 0) {
+      summaryEl.textContent =
+        'Активных установок нет. Добавьте установку для управления реле.';
+    } else if (activeInstallationsCount === 0) {
+      summaryEl.textContent =
+        'У активных установок не заданы GPIO-пины света и вспышки. Расписание дня/ночи продолжает работать для съёмок.';
+    } else {
+      summaryEl.textContent = `Установок с реле/ШИМ: ${activeInstallationsCount}. Изменения применяются сразу.`;
+    }
   }
 
   if (listEl) {
     listEl.innerHTML = '';
-    insts.forEach((item) => {
+    configuredInsts.forEach((item) => {
+      const hasLight = hasChannelPins(item, false);
+      const hasFlash = hasChannelPins(item, true);
       const card = document.createElement('div');
       card.className = 'light-inst-chip';
 
@@ -644,7 +662,7 @@ function renderRelaysState(relaysData) {
       nameEl.textContent = item.name || `Установка #${item.installation_id ?? item.id}`;
       header.appendChild(nameEl);
 
-      if (item.flash_gpio_pin === item.light_gpio_pin) {
+      if (hasLight && hasFlash && item.flash_gpio_pin === item.light_gpio_pin) {
         const sharedHint = document.createElement('span');
         sharedHint.className = 'light-inst-pins';
         sharedHint.textContent = 'общий пин';
@@ -655,8 +673,12 @@ function renderRelaysState(relaysData) {
 
       const channelsWrap = document.createElement('div');
       channelsWrap.className = 'light-inst-channels';
-      channelsWrap.appendChild(buildChannelControlRow(item, 'light'));
-      channelsWrap.appendChild(buildChannelControlRow(item, 'flash'));
+      if (hasLight) {
+        channelsWrap.appendChild(buildChannelControlRow(item, 'light'));
+      }
+      if (hasFlash) {
+        channelsWrap.appendChild(buildChannelControlRow(item, 'flash'));
+      }
       card.appendChild(channelsWrap);
 
       listEl.appendChild(card);

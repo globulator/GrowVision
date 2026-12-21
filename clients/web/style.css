@@ -2997,6 +2997,53 @@ button {
   min-width: 0;
 }
 
+.pin-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.pin-input-wrap .form-input {
+  width: 100%;
+  padding-right: 32px;
+}
+
+.pin-clear-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.pin-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.pin-mode-toggle.is-disabled {
+  opacity: 0.45;
+}
+
+.unit-light-card.is-unconfigured {
+  opacity: 0.6;
+}
+
 .pin-mode-toggle {
   display: inline-flex;
   align-items: center;

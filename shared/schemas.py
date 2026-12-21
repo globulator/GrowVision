@@ -10,6 +10,7 @@ from shared.pins import (
     normalize_hex_color,
     normalize_pin_mode,
     parse_gpio_pins,
+    parse_optional_gpio_pins,
 )
 
 SegmentationMode = Literal["auto", "onnx", "hsv"]
@@ -83,11 +84,11 @@ def _pre_normalize_pin_mode(value: Any) -> PinMode | None:
 
 def _normalize_installation_channels(inst: Any) -> Any:
     if not inst.light_pins:
-        inst.light_pins = parse_gpio_pins(
+        inst.light_pins = parse_optional_gpio_pins(
             inst.light_gpio_pin, field_label="light_gpio_pin"
         )
     if not inst.flash_pins:
-        inst.flash_pins = parse_gpio_pins(
+        inst.flash_pins = parse_optional_gpio_pins(
             inst.flash_gpio_pin, field_label="flash_gpio_pin"
         )
     inst.light_color = normalize_hex_color(inst.light_color, default=DEFAULT_COLOR_HEX)
@@ -109,8 +110,8 @@ class HeartbeatActiveInstallation(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: int
-    light_gpio_pin: int | str
-    flash_gpio_pin: int | str
+    light_gpio_pin: int | str | None = None
+    flash_gpio_pin: int | str | None = None
     light_pins: list[int] = Field(default_factory=list)
     flash_pins: list[int] = Field(default_factory=list)
     light_color: str = DEFAULT_COLOR_HEX
@@ -162,8 +163,8 @@ class CommandInstallation(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: int
-    light_gpio_pin: int | str
-    flash_gpio_pin: int | str
+    light_gpio_pin: int | str | None = None
+    flash_gpio_pin: int | str | None = None
     light_pins: list[int] = Field(default_factory=list)
     flash_pins: list[int] = Field(default_factory=list)
     light_color: str = DEFAULT_COLOR_HEX
