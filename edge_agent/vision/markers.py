@@ -25,9 +25,9 @@ def _build_aruco_detector_params() -> Any:
     params.adaptiveThreshWinSizeMax = 35
     params.adaptiveThreshWinSizeStep = 8
     params.adaptiveThreshConstant = 7
-    params.minMarkerPerimeterRate = 0.015
+    params.minMarkerPerimeterRate = 0.04
     params.maxMarkerPerimeterRate = 4.0
-    params.polygonalApproxAccuracyRate = 0.05
+    params.polygonalApproxAccuracyRate = 0.035
     params.perspectiveRemovePixelPerCell = 8
     params.perspectiveRemoveIgnoredMarginPerCell = 0.13
     params.errorCorrectionRate = 0.6

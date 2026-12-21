@@ -44,8 +44,6 @@ CANDIDATE_FONTS = [
 ARUCO_DICTIONARY_IDS: tuple[str, ...] = (
     "DICT_4X4_50",
     "DICT_5X5_50",
-    "DICT_6X6_50",
-    "DICT_ARUCO_ORIGINAL",
 )
 
 from .annotation import (
