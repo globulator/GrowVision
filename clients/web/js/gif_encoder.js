@@ -44,11 +44,33 @@ class ByteArray {
   }
 }
 
+function createAbortError() {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Сборка GIF отменена', 'AbortError');
+  }
+  const err = new Error('Сборка GIF отменена');
+  err.name = 'AbortError';
+  return err;
+}
+
+function checkAborted(signal) {
+  if (signal && signal.aborted) {
+    throw createAbortError();
+  }
+}
+
+function yieldToUi() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 // Квантование RGB: построение 256-цветной палитры и сопоставление пикселей
-function buildPaletteAndIndexMap(framesData) {
+async function buildPaletteAndIndexMap(framesData, signal, onProgress) {
   // Собираем выборку цветов со всех кадров
   const colorMap = new Map();
-  for (const rgba of framesData) {
+  let lastYield = performance.now();
+  for (let f = 0; f < framesData.length; f++) {
+    checkAborted(signal);
+    const rgba = framesData[f];
     const step = 4 * 4; // шаг для быстрой выборки
     for (let i = 0; i < rgba.length; i += step) {
       // Квантуем до 5 бит на канал (32x32x32 = 32768)
@@ -57,6 +79,12 @@ function buildPaletteAndIndexMap(framesData) {
       const b = rgba[i + 2] >> 3;
       const key = (r << 10) | (g << 5) | b;
       colorMap.set(key, (colorMap.get(key) || 0) + 1);
+    }
+    if (performance.now() - lastYield >= 16) {
+      if (onProgress) onProgress({ phase: 'palette', current: f + 1, total: framesData.length });
+      await yieldToUi();
+      checkAborted(signal);
+      lastYield = performance.now();
     }
   }
 
@@ -211,12 +239,21 @@ function lzwEncode(minCodeSize, indexedPixels, out) {
  * @param {Array<HTMLImageElement>} images - загруженные кадры
  * @param {number} totalDurationSec - общая длительность в секундах
  * @param {number} maxDimension - максимальная ширина/высота (по умолчанию 720)
+ * @param {{ signal?: AbortSignal, onProgress?: (info: { phase: string, current: number, total: number }) => void }} [options]
  * @returns {Promise<Blob>}
  */
-export async function encodeGifFromImages(images, totalDurationSec, maxDimension = 720) {
+export async function encodeGifFromImages(
+  images,
+  totalDurationSec,
+  maxDimension = 720,
+  options = {}
+) {
+  const signal = options && options.signal ? options.signal : null;
+  const onProgress = options && typeof options.onProgress === 'function' ? options.onProgress : null;
   if (!images || images.length === 0) {
     throw new Error('Нет кадров для экспорта GIF');
   }
+  checkAborted(signal);
 
   const firstImg = images[0];
   const origW = firstImg.naturalWidth || firstImg.width || 640;
@@ -242,13 +279,22 @@ export async function encodeGifFromImages(images, totalDurationSec, maxDimension
   canvas.height = height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-  // Извлекаем RGBA каждого кадра
+  // Извлекаем RGBA каждого кадра с периодической отдачей управления UI
   const framesRgba = [];
-  for (const img of images) {
+  let lastYield = performance.now();
+  for (let i = 0; i < images.length; i++) {
+    checkAborted(signal);
+    const img = images[i];
     ctx.clearRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
     const imgData = ctx.getImageData(0, 0, width, height);
     framesRgba.push(imgData.data);
+    if (onProgress) onProgress({ phase: 'prepare', current: i + 1, total: images.length });
+    if (performance.now() - lastYield >= 16) {
+      await yieldToUi();
+      checkAborted(signal);
+      lastYield = performance.now();
+    }
   }
 
   // Расчёт задержки кадра в сотых долях секунды
@@ -256,7 +302,9 @@ export async function encodeGifFromImages(images, totalDurationSec, maxDimension
   const delayHundredths = Math.max(2, Math.round(frameDelaySec * 100)); // минимум 20мс
 
   // Построение палитры 256 цветов
-  const { palette, getIndex } = buildPaletteAndIndexMap(framesRgba);
+  await yieldToUi();
+  checkAborted(signal);
+  const { palette, getIndex } = await buildPaletteAndIndexMap(framesRgba, signal, onProgress);
 
   const out = new ByteArray(width * height * images.length);
 
@@ -284,8 +332,9 @@ export async function encodeGifFromImages(images, totalDurationSec, maxDimension
   out.writeShort(0); // Loop count = 0 (бесконечно)
   out.writeByte(0); // Block Terminator
 
-  // 5. Запись каждого кадра
+  // 5. Запись каждого кадра с обновлением прогресса и проверкой отмены
   for (let f = 0; f < framesRgba.length; f++) {
+    checkAborted(signal);
     const rgba = framesRgba[f];
 
     // Graphic Control Extension
@@ -315,6 +364,9 @@ export async function encodeGifFromImages(images, totalDurationSec, maxDimension
 
     // LZW кодирование
     lzwEncode(8, indexed, out);
+    if (onProgress) onProgress({ phase: 'encode', current: f + 1, total: framesRgba.length });
+    await yieldToUi();
+    checkAborted(signal);
   }
 
   // 6. GIF Trailer

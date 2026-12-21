@@ -52,7 +52,12 @@ class CaptureRelabelRequest(BaseModel):
     plant_count: int | None = Field(default=None, ge=0)
     area_direction: Literal["larger", "smaller"] | None = None
     area_value: float | None = Field(default=None, gt=0)
-    aruco_action: Literal["redetect", "clear"] | None = None
+    aruco_action: Literal["redetect", "clear", "apply"] | None = None
+    aruco_scope: Literal["current", "missing", "all"] | None = None
+    aruco_size_mm: float | None = Field(default=None, gt=0)
+    apply_count_to_all: bool = Field(default=False, strict=True)
+    apply_area_to_all: bool = Field(default=False, strict=True)
+    apply_aruco_to_all: bool = Field(default=False, strict=True)
     apply_to_installation: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
@@ -62,9 +67,10 @@ class CaptureRelabelRequest(BaseModel):
             and self.area_direction is None
             and self.area_value is None
             and self.aruco_action is None
+            and self.aruco_size_mm is None
         ):
             raise ValueError(
-                "Необходимо указать хотя бы одно поле: plant_count, area_direction, area_value или aruco_action"
+                "Необходимо указать хотя бы одно поле: plant_count, area_direction, area_value, aruco_action или aruco_size_mm"
             )
         return self
 
@@ -1142,5 +1148,10 @@ def post_capture_relabel(
         area_direction=body.area_direction,
         area_value=body.area_value,
         aruco_action=body.aruco_action,
+        aruco_scope=body.aruco_scope,
+        aruco_size_mm=body.aruco_size_mm,
+        apply_count_to_all=body.apply_count_to_all,
+        apply_area_to_all=body.apply_area_to_all,
+        apply_aruco_to_all=body.apply_aruco_to_all,
         apply_to_installation=body.apply_to_installation,
     )

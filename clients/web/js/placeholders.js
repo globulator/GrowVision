@@ -103,6 +103,23 @@ const LOADING_PHRASES = [
   'Уговариваем бутон повернуться к свету...',
 ];
 
+const RELABEL_LOADING_PHRASES = [
+  'Признаём ошибку, пересчитываем листья...',
+  'Алгоритм моргнул — теперь присматривается внимательнее...',
+  'Работаем над ошибками с линейкой в руках...',
+  'Учимся отличать лист от тени...',
+  'Калибруем глазомер, перепроверяем кустики...',
+  'Извиняемся перед ростками и размечаем заново...',
+];
+
+const GIF_LOADING_PHRASES = [
+  'Склеиваем кадры, просим росток не дёргаться...',
+  'Монтируем блокбастер про фотосинтез...',
+  'Сжимаем дни роста в пару секунд...',
+  'Наводим кинематографичный глянец на листья...',
+  'Проявляем плёнку с историей роста...',
+];
+
 /**
  * Возвращает HTML случайной тематической заглушки указанной категории ('A', 'B', 'C', 'D').
  */
@@ -122,6 +139,24 @@ export function getPlaceholderHTML(category = 'A') {
  */
 export function getRandomLoadingPhrase() {
   return LOADING_PHRASES[Math.floor(Math.random() * LOADING_PHRASES.length)];
+}
+
+/**
+ * Возвращает случайную весёлую фразу для индикатора переразметки кадров.
+ */
+export function getRandomRelabelPhrase() {
+  return RELABEL_LOADING_PHRASES[
+    Math.floor(Math.random() * RELABEL_LOADING_PHRASES.length)
+  ];
+}
+
+/**
+ * Возвращает случайную весёлую фразу для индикатора сборки GIF-таймлапса.
+ */
+export function getRandomGifPhrase() {
+  return GIF_LOADING_PHRASES[
+    Math.floor(Math.random() * GIF_LOADING_PHRASES.length)
+  ];
 }
 
 /**

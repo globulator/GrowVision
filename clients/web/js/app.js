@@ -2,6 +2,7 @@
 // Главная точка входа Web SPA GrowVision
 
 import { api, setUnauthorizedHandler } from './api.js';
+import { initNumericSteppers } from './components/numeric_stepper.js';
 import { PollingCoordinator, pollingCoordinator } from './components/polling.js';
 import {
   initAuth,
@@ -506,6 +507,9 @@ function initMobileNav() {
   });
 }
 
-window.addEventListener('DOMContentLoaded', bootstrap);
+window.addEventListener('DOMContentLoaded', () => {
+  initNumericSteppers();
+  bootstrap();
+});
 
 export { PollingCoordinator, pollingCoordinator };

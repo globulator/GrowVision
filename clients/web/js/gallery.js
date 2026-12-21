@@ -2,9 +2,14 @@
 // Модальное окно «Галерея и таймлапс»: чистый плеер, клиентский GIF-экспорт, жесты и горячие клавиши
 
 import { api } from './api.js';
-import { Modal, showError, showToast } from './dialogs.js';
+import { Modal, showConfirm, showError, showToast } from './dialogs.js';
 import { encodeGifFromImages } from './gif_encoder.js';
-import { getPlaceholderHTML } from './placeholders.js';
+import {
+  getLoadingSpinnerHTML,
+  getPlaceholderHTML,
+  getRandomGifPhrase,
+  getRandomRelabelPhrase,
+} from './placeholders.js';
 import { renderSvgLineChart } from './components/svg_chart.js';
 
 let currentUnit = null;
@@ -22,7 +27,12 @@ let chartMode = 'cm2'; // 'cm2' | 'px'
 let isRelabelOpen = false;
 let isRelabelSubmitting = false;
 let relabelAreaDir = null; // 'smaller' | 'larger' | null
-let relabelArucoAction = 'redetect'; // 'redetect' | 'clear' 
+let relabelCountScope = 'current'; // 'current' | 'all'
+let relabelAreaScope = 'current'; // 'current' | 'all'
+let relabelArucoAction = 'redetect'; // 'redetect' | 'apply'
+let relabelArucoScope = 'missing'; // 'missing' | 'all'
+let activeTaskOverlayCancel = null;
+let taskOverlayEscapeBound = false;
 let lastRenderedRelabelFrameKey = null;
 let onGalleryChangedCallback = null;
 
@@ -763,6 +773,86 @@ function goToLastFrame() {
   renderCurrentFrame();
 }
 
+function waitForNextPaint() {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+}
+
+function ensureTaskOverlayBindings() {
+  const overlay = document.getElementById('task-loading-overlay');
+  if (overlay && !overlay.dataset.bound) {
+    overlay.dataset.bound = '1';
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay && typeof activeTaskOverlayCancel === 'function') {
+        activeTaskOverlayCancel();
+      }
+    });
+  }
+  if (!taskOverlayEscapeBound) {
+    taskOverlayEscapeBound = true;
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key !== 'Escape') return;
+        const ov = document.getElementById('task-loading-overlay');
+        if (!ov || ov.classList.contains('hidden')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof activeTaskOverlayCancel === 'function') {
+          activeTaskOverlayCancel();
+        }
+      },
+      true
+    );
+  }
+}
+
+function showTaskOverlay({ phrase, hint = '', cancelable = false, onCancel = null }) {
+  ensureTaskOverlayBindings();
+  const overlay = document.getElementById('task-loading-overlay');
+  const host = document.getElementById('task-loading-spinner-host');
+  const hintEl = document.getElementById('task-loading-hint');
+  activeTaskOverlayCancel = cancelable && typeof onCancel === 'function' ? onCancel : null;
+  if (host) {
+    host.innerHTML = getLoadingSpinnerHTML(phrase);
+  }
+  if (hintEl) {
+    if (hint) {
+      hintEl.textContent = hint;
+      hintEl.classList.remove('hidden');
+    } else {
+      hintEl.textContent = '';
+      hintEl.classList.add('hidden');
+    }
+  }
+  if (overlay) {
+    overlay.classList.toggle('is-cancelable', Boolean(activeTaskOverlayCancel));
+    overlay.classList.remove('hidden');
+  }
+}
+
+function updateTaskOverlayHint(hint) {
+  const hintEl = document.getElementById('task-loading-hint');
+  if (!hintEl) return;
+  if (hint) {
+    hintEl.textContent = hint;
+    hintEl.classList.remove('hidden');
+  } else {
+    hintEl.textContent = '';
+    hintEl.classList.add('hidden');
+  }
+}
+
+function hideTaskOverlay() {
+  const overlay = document.getElementById('task-loading-overlay');
+  activeTaskOverlayCancel = null;
+  if (overlay) {
+    overlay.classList.remove('is-cancelable');
+    overlay.classList.add('hidden');
+  }
+}
+
 // Экспорт GIF (клиентский) или PNG (при 1 кадре)
 async function handleDownload() {
   if (loadedImages.length === 0 || !currentUnit) return;
@@ -789,19 +879,49 @@ async function handleDownload() {
   // N >= 2 кадров -> формируем GIF в браузере на клиенте
   if (isEncodingGif) return;
   isEncodingGif = true;
+  const abortCtrl = new AbortController();
 
   if (btn) {
     btn.disabled = true;
     btn.classList.add('rotating');
   }
-  showToast('Генерация GIF в браузере...');
+  showTaskOverlay({
+    phrase: getRandomGifPhrase(),
+    hint: `Подготовка кадров · Нажмите на фон, чтобы прервать сборку`,
+    cancelable: true,
+    onCancel: () => {
+      if (!abortCtrl.signal.aborted) {
+        updateTaskOverlayHint('Отмена сборки...');
+        abortCtrl.abort();
+      }
+    },
+  });
 
   try {
+    await waitForNextPaint();
+    if (abortCtrl.signal.aborted) {
+      throw new DOMException('Сборка GIF отменена', 'AbortError');
+    }
     const durInput = document.getElementById('gallery-duration-input');
     let durSec = parseFloat(durInput ? durInput.value : '3') || 3;
     durSec = Math.max(1, Math.min(loadedImages.length, durSec));
 
-    const gifBlob = await encodeGifFromImages(loadedImages, durSec, 720);
+    const gifBlob = await encodeGifFromImages(loadedImages, durSec, 720, {
+      signal: abortCtrl.signal,
+      onProgress: ({ phase, current, total }) => {
+        if (abortCtrl.signal.aborted) return;
+        const label =
+          phase === 'prepare'
+            ? `Подготовка: ${current} из ${total}`
+            : phase === 'palette'
+              ? `Палитра: ${current} из ${total}`
+              : `Кадр ${current} из ${total}`;
+        updateTaskOverlayHint(`${label} · Нажмите на фон, чтобы прервать`);
+      },
+    });
+    if (abortCtrl.signal.aborted) {
+      throw new DOMException('Сборка GIF отменена', 'AbortError');
+    }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(gifBlob);
     link.download = `growvision_${safeName}_${datePart}_${timePart}.gif`;
@@ -811,8 +931,13 @@ async function handleDownload() {
     setTimeout(() => URL.revokeObjectURL(link.href), 2000);
     showToast('GIF-таймлапс успешно создан и скачан');
   } catch (err) {
-    showError('Ошибка генерации GIF: ' + err.message, 'Экспорт GIF');
+    if (err && err.name === 'AbortError') {
+      showToast('Сборка GIF отменена');
+    } else {
+      showError('Ошибка генерации GIF: ' + (err?.message || String(err)), 'Экспорт GIF');
+    }
   } finally {
+    hideTaskOverlay();
     isEncodingGif = false;
     if (btn) {
       btn.disabled = false;
@@ -1209,11 +1334,56 @@ function setRelabelError(message) {
   }
 }
 
+function doesFrameHaveArucoMarker(frame) {
+  if (!frame) return false;
+  if (typeof frame.has_aruco_marker === 'boolean') return frame.has_aruco_marker;
+  if (frame.aruco_area_px !== null && frame.aruco_area_px !== undefined) {
+    const val = Number(frame.aruco_area_px);
+    if (Number.isFinite(val)) return val > 0;
+  }
+  return Boolean(frame.has_aruco ?? frame.aruco_calibrated);
+}
+
+function updateRelabelSummaryText() {
+  const summaryEl = document.getElementById('relabel-apply-summary');
+  if (!summaryEl) return;
+  const countChecked = Boolean(document.getElementById('relabel-count-toggle')?.checked);
+  const areaChecked = Boolean(document.getElementById('relabel-area-toggle')?.checked);
+  const arucoChecked = Boolean(document.getElementById('relabel-aruco-toggle')?.checked);
+  const parts = [];
+  if (countChecked) {
+    parts.push(relabelCountScope === 'all' ? 'кусты (все кадры)' : 'кусты (текущий)');
+  }
+  if (areaChecked) {
+    const dirLabel =
+      relabelAreaDir === 'smaller'
+        ? 'площадь −'
+        : relabelAreaDir === 'larger'
+          ? 'площадь +'
+          : 'площадь';
+    parts.push(relabelAreaScope === 'all' ? `${dirLabel} (все кадры)` : `${dirLabel} (текущий)`);
+  }
+  if (arucoChecked) {
+    if (relabelArucoAction === 'apply') {
+      parts.push(
+        relabelArucoScope === 'all'
+          ? 'ArUco (применить ко всем)'
+          : 'ArUco (к кадрам без маркера)'
+      );
+    } else {
+      parts.push('ArUco (найти на текущем)');
+    }
+  }
+  summaryEl.textContent = parts.length > 0 ? `Изменится: ${parts.join(', ')}` : 'Выберите параметры выше';
+  summaryEl.classList.toggle('is-active', parts.length > 0);
+}
+
 function syncRelabelFormFromCurrentFrame() {
   const frame = getCurrentFrame();
   const countToggle = document.getElementById('relabel-count-toggle');
   const countInput = document.getElementById('relabel-count-input');
   const currentAreaEl = document.getElementById('relabel-current-area');
+  const statusBadge = document.getElementById('relabel-aruco-status-badge');
 
   if (countInput && (!countToggle || !countToggle.checked)) {
     const countVal = frame && frame.plants_count !== null && frame.plants_count !== undefined
@@ -1226,24 +1396,56 @@ function syncRelabelFormFromCurrentFrame() {
     currentAreaEl.textContent = (frame && frame.area_display) || '—';
   }
 
-  const arucoSizeEl = document.getElementById('relabel-aruco-size');
-  if (arucoSizeEl) {
-    const mm = frame && frame.aruco_size_mm !== null && frame.aruco_size_mm !== undefined
-      ? Number(frame.aruco_size_mm)
-      : NaN;
-    if (Number.isFinite(mm) && mm > 0) {
-      const cmText = Number((mm / 10).toFixed(2));
-      const foundText = frame?.aruco_area_px ? ` · ${Math.round(Number(frame.aruco_area_px))} px²` : ' · не найден';
-      arucoSizeEl.textContent = `${cmText} см${foundText}`;
-    } else {
-      arucoSizeEl.textContent = frame?.aruco_area_px
-        ? `${Math.round(Number(frame.aruco_area_px))} px²`
-        : 'по настройкам установки';
-    }
+  const hasMarker = doesFrameHaveArucoMarker(frame);
+  if (statusBadge) {
+    statusBadge.textContent = hasMarker ? 'Найден' : 'Не найден';
+    statusBadge.classList.toggle('is-found', hasMarker);
+    statusBadge.classList.toggle('is-missing', !hasMarker);
+    statusBadge.title = hasMarker && frame?.aruco_area_px
+      ? `Площадь маркера: ${Math.round(Number(frame.aruco_area_px))} px²`
+      : 'На текущем кадре ArUco-маркер не обнаружен';
+  }
+  if (!hasMarker && relabelArucoAction === 'apply') {
+    relabelArucoAction = 'redetect';
+  }
+
+  const arucoSizeInput = document.getElementById('relabel-aruco-size-input');
+  const arucoToggle = document.getElementById('relabel-aruco-toggle');
+  if (arucoSizeInput && (!arucoToggle || !arucoToggle.checked)) {
+    const rawMm =
+      frame && frame.aruco_size_mm !== null && frame.aruco_size_mm !== undefined
+        ? frame.aruco_size_mm
+        : currentUnit?.aruco_size_mm;
+    const mm = rawMm !== null && rawMm !== undefined && rawMm !== '' ? Number(rawMm) : NaN;
+    arucoSizeInput.value = Number.isFinite(mm) && mm > 0 ? String(Number(mm.toFixed(2))) : '';
   }
 }
 
 function ensureRelabelArucoBindings() {
+  document.querySelectorAll('#relabel-count-scope-control .seg-btn').forEach((btn) => {
+    if (btn.dataset.scopeBound) return;
+    btn.dataset.scopeBound = '1';
+    btn.addEventListener('click', () => {
+      const sc = btn.dataset.scope;
+      if (sc === 'current' || sc === 'all') {
+        relabelCountScope = sc;
+        syncRelabelRowControlsState();
+      }
+    });
+  });
+
+  document.querySelectorAll('#relabel-area-scope-control .seg-btn').forEach((btn) => {
+    if (btn.dataset.scopeBound) return;
+    btn.dataset.scopeBound = '1';
+    btn.addEventListener('click', () => {
+      const sc = btn.dataset.scope;
+      if (sc === 'current' || sc === 'all') {
+        relabelAreaScope = sc;
+        syncRelabelRowControlsState();
+      }
+    });
+  });
+
   const arucoToggle = document.getElementById('relabel-aruco-toggle');
   if (arucoToggle && !arucoToggle.dataset.arucoBound) {
     arucoToggle.dataset.arucoBound = '1';
@@ -1255,30 +1457,59 @@ function ensureRelabelArucoBindings() {
       syncRelabelRowControlsState();
     });
   }
+
   document.querySelectorAll('#relabel-aruco-action-control .seg-btn').forEach((btn) => {
     if (btn.dataset.arucoBound) return;
     btn.dataset.arucoBound = '1';
     btn.addEventListener('click', () => {
+      if (btn.disabled) return;
       const act = btn.dataset.arucoAction;
-      if (act === 'redetect' || act === 'clear') {
+      if (act === 'redetect' || act === 'apply') {
+        if (act === 'apply' && !doesFrameHaveArucoMarker(getCurrentFrame())) return;
         relabelArucoAction = act;
+        setRelabelError('');
         syncRelabelRowControlsState();
       }
     });
   });
+
+  document.querySelectorAll('#relabel-aruco-apply-scope-control .seg-btn').forEach((btn) => {
+    if (btn.dataset.arucoBound) return;
+    btn.dataset.arucoBound = '1';
+    btn.addEventListener('click', () => {
+      const sc = btn.dataset.arucoScope;
+      if (sc === 'missing' || sc === 'all') {
+        relabelArucoScope = sc;
+        syncRelabelRowControlsState();
+      }
+    });
+  });
+
+  const arucoSizeInput = document.getElementById('relabel-aruco-size-input');
+  if (arucoSizeInput && !arucoSizeInput.dataset.arucoBound) {
+    arucoSizeInput.dataset.arucoBound = '1';
+    arucoSizeInput.addEventListener('input', () => setRelabelError(''));
+  }
 }
 
 function syncRelabelRowControlsState() {
+  const frame = getCurrentFrame();
+  const hasMarker = doesFrameHaveArucoMarker(frame);
+  if (!hasMarker && relabelArucoAction === 'apply') {
+    relabelArucoAction = 'redetect';
+  }
+
   const countToggle = document.getElementById('relabel-count-toggle');
   const countInput = document.getElementById('relabel-count-input');
-  const countDec = document.getElementById('relabel-count-dec');
-  const countInc = document.getElementById('relabel-count-inc');
+  const countScopeBtns = document.querySelectorAll('#relabel-count-scope-control .seg-btn');
   const areaToggle = document.getElementById('relabel-area-toggle');
   const areaDirBtns = document.querySelectorAll('#relabel-area-dir-control .seg-btn');
-  const areaValueInput = document.getElementById('relabel-area-value-input');
+  const areaScopeBtns = document.querySelectorAll('#relabel-area-scope-control .seg-btn');
   const arucoToggle = document.getElementById('relabel-aruco-toggle');
+  const arucoSizeInput = document.getElementById('relabel-aruco-size-input');
   const arucoActionBtns = document.querySelectorAll('#relabel-aruco-action-control .seg-btn');
-  const arucoApplyAll = document.getElementById('relabel-aruco-apply-all');
+  const arucoApplyScopeWrap = document.getElementById('relabel-aruco-apply-scope-control');
+  const arucoApplyScopeBtns = document.querySelectorAll('#relabel-aruco-apply-scope-control .seg-btn');
   const applyBtn = document.getElementById('gallery-relabel-apply-btn');
 
   const countChecked = Boolean(countToggle && countToggle.checked);
@@ -1291,42 +1522,68 @@ function syncRelabelRowControlsState() {
   if (countToggle) countToggle.disabled = isRelabelSubmitting;
   if (areaToggle) areaToggle.disabled = isRelabelSubmitting;
   if (arucoToggle) arucoToggle.disabled = isRelabelSubmitting;
+
   if (countInput) countInput.disabled = !countEnabled;
-  if (countDec) countDec.disabled = !countEnabled;
-  if (countInc) countInc.disabled = !countEnabled;
+  countScopeBtns.forEach((btn) => {
+    btn.disabled = !countEnabled;
+    btn.classList.toggle('active', btn.dataset.scope === relabelCountScope);
+  });
 
   areaDirBtns.forEach((btn) => {
     btn.disabled = !areaEnabled;
     btn.classList.toggle('active', Boolean(relabelAreaDir && btn.dataset.dir === relabelAreaDir));
   });
-  if (areaValueInput) areaValueInput.disabled = !areaEnabled;
-
-  arucoActionBtns.forEach((btn) => {
-    btn.disabled = !arucoEnabled;
-    btn.classList.toggle('active', btn.dataset.arucoAction === relabelArucoAction);
+  areaScopeBtns.forEach((btn) => {
+    btn.disabled = !areaEnabled;
+    btn.classList.toggle('active', btn.dataset.scope === relabelAreaScope);
   });
-  if (arucoApplyAll) arucoApplyAll.disabled = !arucoEnabled;
+
+  if (arucoSizeInput) {
+    arucoSizeInput.disabled = !arucoEnabled;
+  }
+  arucoActionBtns.forEach((btn) => {
+    const act = btn.dataset.arucoAction;
+    const isApplyDisabled = act === 'apply' && !hasMarker;
+    btn.disabled = !arucoEnabled || isApplyDisabled;
+    btn.classList.toggle('active', act === relabelArucoAction);
+    if (act === 'apply') {
+      btn.title = hasMarker
+        ? 'Применить найденный маркер текущего кадра к другим снимкам'
+        : 'На текущем кадре маркер не найден — сначала нажмите «Найти»';
+    } else {
+      btn.title = 'Заново найти ArUco-маркер на текущем кадре';
+    }
+  });
+
+  const showApplyScope = relabelArucoAction === 'apply' && hasMarker;
+  if (arucoApplyScopeWrap) {
+    arucoApplyScopeWrap.classList.toggle('hidden', !showApplyScope);
+  }
+  arucoApplyScopeBtns.forEach((btn) => {
+    btn.disabled = !arucoEnabled || !showApplyScope;
+    btn.classList.toggle('active', btn.dataset.arucoScope === relabelArucoScope);
+  });
 
   if (applyBtn) {
     applyBtn.disabled = isRelabelSubmitting || (!countChecked && !areaChecked && !arucoChecked);
     applyBtn.textContent = isRelabelSubmitting ? 'Применяется...' : 'Применить';
   }
+  updateRelabelSummaryText();
 }
 
 function resetRelabelFormState() {
   const countToggle = document.getElementById('relabel-count-toggle');
   const areaToggle = document.getElementById('relabel-area-toggle');
-  const areaValueInput = document.getElementById('relabel-area-value-input');
   const arucoToggle = document.getElementById('relabel-aruco-toggle');
-  const arucoApplyAll = document.getElementById('relabel-aruco-apply-all');
 
   if (countToggle) countToggle.checked = false;
   if (areaToggle) areaToggle.checked = false;
   if (arucoToggle) arucoToggle.checked = false;
-  if (arucoApplyAll) arucoApplyAll.checked = false;
   relabelAreaDir = null;
+  relabelCountScope = 'current';
+  relabelAreaScope = 'current';
   relabelArucoAction = 'redetect';
-  if (areaValueInput) areaValueInput.value = '';
+  relabelArucoScope = 'missing';
   setRelabelError('');
   syncRelabelFormFromCurrentFrame();
   syncRelabelRowControlsState();
@@ -1388,6 +1645,18 @@ function applyRelabeledFields(targetFrame, res) {
       targetFrame[field] = res[field];
     }
   });
+  if (res.aruco_area_px !== undefined) {
+    const markerOk =
+      res.aruco_area_px !== null && Number.isFinite(Number(res.aruco_area_px)) && Number(res.aruco_area_px) > 0;
+    targetFrame.has_aruco_marker = markerOk;
+    const sizeVal =
+      targetFrame.aruco_size_mm !== null && targetFrame.aruco_size_mm !== undefined
+        ? Number(targetFrame.aruco_size_mm)
+        : Number(currentUnit?.aruco_size_mm);
+    const calibrated = markerOk && Number.isFinite(sizeVal) && sizeVal > 0;
+    targetFrame.has_aruco = calibrated;
+    targetFrame.aruco_calibrated = calibrated;
+  }
 }
 
 async function handleRelabelApply() {
@@ -1409,10 +1678,8 @@ async function handleRelabelApply() {
   const countToggle = document.getElementById('relabel-count-toggle');
   const countInput = document.getElementById('relabel-count-input');
   const areaToggle = document.getElementById('relabel-area-toggle');
-  const areaValueInput = document.getElementById('relabel-area-value-input');
-
   const arucoToggle = document.getElementById('relabel-aruco-toggle');
-  const arucoApplyAll = document.getElementById('relabel-aruco-apply-all');
+  const arucoSizeInput = document.getElementById('relabel-aruco-size-input');
 
   const useCount = Boolean(countToggle && countToggle.checked);
   const useArea = Boolean(areaToggle && areaToggle.checked);
@@ -1424,11 +1691,49 @@ async function handleRelabelApply() {
 
   const payload = {};
   if (useAruco) {
-    payload.aruco_action = relabelArucoAction === 'clear' ? 'clear' : 'redetect';
-    if (arucoApplyAll && arucoApplyAll.checked) {
-      payload.apply_to_installation = true;
+    if (relabelArucoAction === 'apply') {
+      if (!doesFrameHaveArucoMarker(frame)) {
+        setRelabelError('На текущем кадре маркер не найден — сначала нажмите «Найти»');
+        return;
+      }
+      payload.aruco_action = 'apply';
+      payload.aruco_scope = relabelArucoScope === 'all' ? 'all' : 'missing';
+      payload.apply_aruco_to_all = payload.aruco_scope === 'all';
+    } else {
+      payload.aruco_action = 'redetect';
+      payload.aruco_scope = 'current';
+    }
+
+    if (arucoSizeInput) {
+      const rawSize = arucoSizeInput.value.trim();
+      if (rawSize !== '') {
+        const parsedSize = Number(rawSize);
+        if (!Number.isFinite(parsedSize) || parsedSize <= 0) {
+          setRelabelError('Сторона маркера ArUco должна быть больше 0 мм');
+          return;
+        }
+        const curRawMm =
+          frame.aruco_size_mm !== null && frame.aruco_size_mm !== undefined
+            ? frame.aruco_size_mm
+            : currentUnit?.aruco_size_mm;
+        const curMm =
+          curRawMm !== null && curRawMm !== undefined && curRawMm !== '' ? Number(curRawMm) : NaN;
+        if (!Number.isFinite(curMm) || Math.abs(curMm - parsedSize) > 1e-6) {
+          payload.aruco_size_mm = parsedSize;
+        }
+      } else if (payload.aruco_action === 'apply') {
+        const fallbackMm =
+          frame.aruco_size_mm !== null && frame.aruco_size_mm !== undefined
+            ? frame.aruco_size_mm
+            : currentUnit?.aruco_size_mm;
+        if (!Number.isFinite(Number(fallbackMm)) || Number(fallbackMm) <= 0) {
+          setRelabelError('Укажите сторону маркера ArUco в мм');
+          return;
+        }
+      }
     }
   }
+
   if (useCount) {
     const rawCount = countInput ? countInput.value.trim() : '';
     const parsedCount = Number(rawCount);
@@ -1437,36 +1742,99 @@ async function handleRelabelApply() {
       return;
     }
     payload.plant_count = parsedCount;
+    if (relabelCountScope === 'all') {
+      payload.apply_count_to_all = true;
+    }
   }
 
   if (useArea) {
-    const rawAreaVal = areaValueInput ? areaValueInput.value.trim() : '';
-    let parsedAreaVal = null;
-    if (rawAreaVal !== '') {
-      parsedAreaVal = Number(rawAreaVal);
-      if (!Number.isFinite(parsedAreaVal) || parsedAreaVal <= 0) {
-        setRelabelError('Точное значение площади должно быть больше 0');
-        return;
-      }
-      payload.area_value = parsedAreaVal;
-    }
-    if (relabelAreaDir === 'smaller' || relabelAreaDir === 'larger') {
-      payload.area_direction = relabelAreaDir;
-    }
-    if (payload.area_direction === undefined && payload.area_value === undefined) {
-      setRelabelError('Выберите «Меньше» / «Больше» или укажите точное значение площади');
+    if (relabelAreaDir !== 'smaller' && relabelAreaDir !== 'larger') {
+      setRelabelError('Выберите «Меньше» или «Больше»');
       return;
     }
+    payload.area_direction = relabelAreaDir;
+    if (relabelAreaScope === 'all') {
+      payload.apply_area_to_all = true;
+    }
+  }
+
+  const isBatchCv = Boolean(payload.apply_count_to_all || payload.apply_area_to_all);
+  const isBatchAruco = payload.aruco_action === 'apply';
+  if (isBatchCv || isBatchAruco) {
+    const totalFrames = allRawFrames.length || currentCameraFrames.length;
+    const otherFrames = Math.max(0, totalFrames - 1);
+    const missingCount = allRawFrames.filter((f) => !doesFrameHaveArucoMarker(f)).length;
+    const msgParts = [];
+    if (isBatchCv) {
+      msgParts.push(
+        `Пересчитать разметку на всех кадрах установки (≈ ${totalFrames} шт.) с новыми весами? Это может занять некоторое время.`
+      );
+    }
+    if (isBatchAruco) {
+      if (payload.aruco_scope === 'all') {
+        msgParts.push(`Применить масштаб текущего кадра ко всем другим кадрам (${otherFrames} шт.)?`);
+      } else {
+        msgParts.push(`Применить масштаб текущего кадра к снимкам без маркера (${missingCount} шт.)?`);
+      }
+    }
+    const ok = await showConfirm(
+      msgParts.join(' '),
+      'Подтверждение переразметки',
+      'Выполнить',
+      'Отмена'
+    );
+    if (!ok) return;
   }
 
   setRelabelError('');
   isRelabelSubmitting = true;
   syncRelabelRowControlsState();
+  showTaskOverlay({
+    phrase: getRandomRelabelPhrase(),
+    hint: isBatchCv
+      ? 'Пересчитываются все кадры установки — это может занять пару минут'
+      : isBatchAruco
+        ? 'Применяем масштаб к выбранным кадрам...'
+        : 'Обновляем разметку текущего кадра...',
+    cancelable: false,
+  });
 
   try {
     const res = await api.relabelCapture(captureId, payload);
 
     applyRelabeledFields(frame, res);
+    if (res && res.aruco_size_mm !== undefined) {
+      if (currentUnit) {
+        currentUnit.aruco_size_mm = res.aruco_size_mm;
+      }
+      if (payload.aruco_size_mm !== undefined) {
+        allRawFrames.forEach((rawFrame) => {
+          rawFrame.aruco_size_mm = res.aruco_size_mm;
+        });
+        currentCameraFrames.forEach((cf) => {
+          cf.aruco_size_mm = res.aruco_size_mm;
+        });
+      }
+    }
+    if (res && Array.isArray(res.updated_items) && res.updated_items.length > 0) {
+      galleryCacheBuster = Date.now();
+      const byId = new Map();
+      res.updated_items.forEach((it) => {
+        const id = it.capture_id ?? it.id;
+        if (id !== undefined && id !== null) byId.set(id, it);
+      });
+      allRawFrames.forEach((rawFrame) => {
+        const id = rawFrame.capture_id ?? rawFrame.id;
+        if (byId.has(id)) applyRelabeledFields(rawFrame, byId.get(id));
+      });
+      currentCameraFrames.forEach((cf) => {
+        const id = cf.capture_id ?? cf.id;
+        if (byId.has(id)) applyRelabeledFields(cf, byId.get(id));
+      });
+      if (isChartOpen) {
+        renderGrowthChart();
+      }
+    }
     allRawFrames.forEach((rawFrame) => {
       if ((rawFrame.capture_id ?? rawFrame.id) === captureId) {
         applyRelabeledFields(rawFrame, res);
@@ -1532,14 +1900,30 @@ async function handleRelabelApply() {
     const areaText = res?.area_display || frame.area_display || '—';
     const weightsUpdated = res?.weights_updated !== false;
     const batchCount = Number(res?.batch_updated_count || 1);
+    const skippedCount = Number(res?.batch_skipped_count || 0);
     if (!weightsUpdated && useAruco) {
       const actionLabel =
-        payload.aruco_action === 'clear' ? 'ArUco сброшен' : 'ArUco пересчитан';
+        payload.aruco_action === 'apply'
+          ? 'Масштаб ArUco применён'
+          : 'Поиск ArUco завершён';
       const batchHint =
         batchCount > 1
-          ? ` (кадров: ${batchCount}, маркер найден: ${res?.batch_aruco_found_count ?? 0})`
+          ? ` (обновлено кадров: ${batchCount})`
+          : payload.aruco_action === 'apply'
+            ? ' (подходящих кадров не нашлось)'
+            : '';
+      const skipHint = skippedCount > 0 ? `, пропущено: ${skippedCount}` : '';
+      const foundHint =
+        payload.aruco_action === 'redetect'
+          ? doesFrameHaveArucoMarker(frame)
+            ? ' — маркер найден'
+            : ' — маркер не найден'
           : '';
-      showToast(`${actionLabel}${batchHint}: площадь ${areaText}`);
+      const toastType = skippedCount > 0 && batchCount <= 1 ? 'error' : 'info';
+      showToast(`${actionLabel}${foundHint}${batchHint}${skipHint}: ${areaText}`, toastType);
+    } else if (batchCount > 1 || skippedCount > 0) {
+      const skipHint = skippedCount > 0 ? `, пропущено: ${skippedCount}` : '';
+      showToast(`Обновлено кадров: ${batchCount}${skipHint}`);
     } else {
       const corrCount = res?.cv_weights_status?.correction_count;
       const weightsHint =
@@ -1553,6 +1937,7 @@ async function handleRelabelApply() {
     setRelabelError(msg);
     showError(msg, 'Переразметка кадра');
   } finally {
+    hideTaskOverlay();
     isRelabelSubmitting = false;
     syncRelabelRowControlsState();
   }
@@ -1641,35 +2026,16 @@ export function initGallery() {
 
   const countToggle = document.getElementById('relabel-count-toggle');
   const countInput = document.getElementById('relabel-count-input');
-  const countDec = document.getElementById('relabel-count-dec');
-  const countInc = document.getElementById('relabel-count-inc');
   const areaToggle = document.getElementById('relabel-area-toggle');
   const areaDirControl = document.getElementById('relabel-area-dir-control');
-  const areaValueInput = document.getElementById('relabel-area-value-input');
   const relabelApplyBtn = document.getElementById('gallery-relabel-apply-btn');
+
+  ensureTaskOverlayBindings();
 
   if (countToggle) {
     countToggle.addEventListener('change', () => {
       setRelabelError('');
       syncRelabelRowControlsState();
-    });
-  }
-
-  if (countDec && countInput) {
-    countDec.addEventListener('click', () => {
-      const cur = parseInt(countInput.value, 10);
-      const next = Number.isFinite(cur) ? Math.max(0, cur - 1) : 0;
-      countInput.value = String(next);
-      setRelabelError('');
-    });
-  }
-
-  if (countInc && countInput) {
-    countInc.addEventListener('click', () => {
-      const cur = parseInt(countInput.value, 10);
-      const next = Number.isFinite(cur) ? Math.max(0, cur + 1) : 1;
-      countInput.value = String(next);
-      setRelabelError('');
     });
   }
 
@@ -1695,10 +2061,6 @@ export function initGallery() {
         syncRelabelRowControlsState();
       });
     });
-  }
-
-  if (areaValueInput) {
-    areaValueInput.addEventListener('input', () => setRelabelError(''));
   }
 
   if (relabelApplyBtn) {
