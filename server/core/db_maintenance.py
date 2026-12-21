@@ -1,6 +1,7 @@
 """Сервис статистики БД и обслуживания (очистка медиа, текущей сессии, установок и полный сброс)."""
 
 import contextlib
+import json
 import os
 import shutil
 import sqlite3
@@ -170,29 +171,70 @@ def get_db_status_payload(db: Session, media_dir: Path | None = None) -> dict[st
     }
 
 
-def _clear_media_directory(media_dir: Path) -> int:
-    """Удаляет все файлы и поддиректории в media_dir, сохраняя .gitkeep."""
+def _move_or_unlink_media_file(
+    abs_path: Path,
+    media_root_resolved: Path,
+    backup_media_root: Path | None,
+    moved_rel_paths: list[str] | None,
+) -> bool:
+    """Переносит файл в корзину-бэкап (если задана) либо удаляет с диска."""
+    try:
+        if backup_media_root is not None and moved_rel_paths is not None:
+            rel = abs_path.resolve().relative_to(media_root_resolved)
+            dst = backup_media_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(abs_path), str(dst))
+            moved_rel_paths.append(rel.as_posix())
+            return True
+        abs_path.unlink()
+        return True
+    except (OSError, ValueError) as exc:
+        logger.warning("Не удалось переместить/удалить медиафайл %s: %s", abs_path, exc)
+        return False
+
+
+def _clear_media_directory(
+    media_dir: Path,
+    *,
+    backup_media_root: Path | None = None,
+    moved_rel_paths: list[str] | None = None,
+) -> int:
+    """Удаляет или переносит в бэкап все файлы в media_dir, сохраняя .gitkeep."""
     if not media_dir.exists():
         return 0
-    removed_files, _ = _get_media_stats(media_dir)
-    for item in media_dir.iterdir():
-        if item.name == ".gitkeep":
-            continue
-        if item.is_dir():
-            shutil.rmtree(item, ignore_errors=True)
-        else:
-            with contextlib.suppress(OSError):
-                item.unlink()
+    removed_files = 0
+    media_root_resolved = media_dir.resolve()
+    for item in list(media_dir.rglob("*")):
+        if item.is_file() and item.name != ".gitkeep":
+            if _move_or_unlink_media_file(
+                item, media_root_resolved, backup_media_root, moved_rel_paths
+            ):
+                removed_files += 1
+    for item in sorted(
+        (p for p in media_dir.rglob("*") if p.is_dir()),
+        key=lambda p: len(p.parts),
+        reverse=True,
+    ):
+        with contextlib.suppress(OSError):
+            if not any(item.iterdir()):
+                item.rmdir()
     return removed_files
 
 
-def _remove_capture_files(cap: Capture, media_dir: Path) -> int:
-    """Удаляет с диска файлы конкретного кадра (raw, annotated, rgb) и пустые папки."""
+def _remove_capture_files(
+    cap: Capture,
+    media_dir: Path,
+    *,
+    backup_media_root: Path | None = None,
+    moved_rel_paths: list[str] | None = None,
+) -> int:
+    """Удаляет или переносит в бэкап файлы конкретного кадра (raw, annotated, rgb) и пустые папки."""
     removed = 0
     rel_paths = [cap.raw_image_path, cap.annotated_image_path]
     if cap.raw_image_path:
         rel_paths.append(get_rgb_variant_rel_path(cap.raw_image_path))
 
+    media_root_resolved = media_dir.resolve()
     seen: set[Path] = set()
     for rel in rel_paths:
         if not rel:
@@ -202,8 +244,9 @@ def _remove_capture_files(cap: Capture, media_dir: Path) -> int:
             continue
         seen.add(abs_path)
         if abs_path.is_file():
-            with contextlib.suppress(OSError):
-                abs_path.unlink()
+            if _move_or_unlink_media_file(
+                abs_path, media_root_resolved, backup_media_root, moved_rel_paths
+            ):
                 removed += 1
             parent = abs_path.parent
             if parent != media_dir and parent.exists():
@@ -232,270 +275,276 @@ def run_db_maintenance(
     deleted: dict[str, int] = {}
     current_user_preserved = False
 
-    if action == "media_only":
-        deleted["media_files"] = _clear_media_directory(target_media_dir)
-        deleted["measurements"] = db.query(PlantMeasurement).delete(
-            synchronize_session=False
-        )
-        deleted["captures"] = db.query(Capture).delete(synchronize_session=False)
-        db.commit()
-
-    elif action == "current_session":
-        started_at = get_server_started_at()
-
-        all_insts = db.query(Installation).all()
-        inst_ids_to_del = {
-            inst.id
-            for inst in all_insts
-            if (dt := _ensure_utc(inst.created_at)) is not None and dt >= started_at
-        }
-
-        all_cams = db.query(Camera).all()
-        cams_to_del = [
-            cam
-            for cam in all_cams
-            if (dt := _ensure_utc(cam.created_at)) is not None and dt >= started_at
-        ]
-        cam_ids_to_del = {cam.id for cam in cams_to_del}
-        cam_hw_to_del = {cam.hardware_id for cam in cams_to_del}
-
-        all_caps = db.query(Capture).all()
-        caps_to_del = [
-            cap
-            for cap in all_caps
-            if (
-                ((dt := _ensure_utc(cap.captured_at)) is not None and dt >= started_at)
-                or cap.installation_id in inst_ids_to_del
+    media_bak_dir = _prepare_media_backup_dir(db, backup_path)
+    moved_media_rels: list[str] = []
+    try:
+        if action == "media_only":
+            deleted["media_files"] = _clear_media_directory(target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["measurements"] = db.query(PlantMeasurement).delete(
+                synchronize_session=False
             )
-        ]
-        cap_ids_to_del = {cap.id for cap in caps_to_del}
+            deleted["captures"] = db.query(Capture).delete(synchronize_session=False)
+            db.commit()
 
-        removed_files = 0
-        for cap in caps_to_del:
-            removed_files += _remove_capture_files(cap, target_media_dir)
-        deleted["media_files"] = removed_files
+        elif action == "current_session":
+            started_at = get_server_started_at()
 
-        if cap_ids_to_del:
-            deleted["measurements"] = (
-                db.query(PlantMeasurement)
-                .filter(PlantMeasurement.capture_id.in_(cap_ids_to_del))
-                .delete(synchronize_session=False)
-            )
-            deleted["captures"] = (
-                db.query(Capture)
-                .filter(Capture.id.in_(cap_ids_to_del))
-                .delete(synchronize_session=False)
-            )
-        else:
-            deleted["measurements"] = 0
-            deleted["captures"] = 0
-
-        if cam_ids_to_del:
-            (
-                db.query(Capture)
-                .filter(Capture.camera_id.in_(cam_ids_to_del))
-                .update({Capture.camera_id: None}, synchronize_session=False)
-            )
-            for hw_id in cam_hw_to_del:
-                live_manager.stop(hw_id)
-
-        if inst_ids_to_del:
-            (
-                db.query(Camera)
-                .filter(Camera.installation_id.in_(inst_ids_to_del))
-                .update({Camera.installation_id: None}, synchronize_session=False)
-            )
-
-        all_cmds = db.query(EdgeCommand).all()
-        cmd_ids_to_del = {
-            cmd.id
-            for cmd in all_cmds
-            if (
-                ((dt := _ensure_utc(cmd.created_at)) is not None and dt >= started_at)
-                or (
-                    cmd.installation_id is not None
-                    and cmd.installation_id in inst_ids_to_del
-                )
-            )
-        }
-        deleted["edge_commands"] = (
-            db.query(EdgeCommand)
-            .filter(EdgeCommand.id.in_(cmd_ids_to_del))
-            .delete(synchronize_session=False)
-            if cmd_ids_to_del
-            else 0
-        )
-
-        deleted["cameras"] = (
-            db.query(Camera)
-            .filter(Camera.id.in_(cam_ids_to_del))
-            .delete(synchronize_session=False)
-            if cam_ids_to_del
-            else 0
-        )
-        deleted["installations"] = (
-            db.query(Installation)
-            .filter(Installation.id.in_(inst_ids_to_del))
-            .delete(synchronize_session=False)
-            if inst_ids_to_del
-            else 0
-        )
-
-        all_users = db.query(User).all()
-        user_ids_to_del: set[int] = set()
-        for u in all_users:
-            dt = _ensure_utc(u.authorized_at)
-            if dt is not None and dt >= started_at:
-                if current_user_id is not None and u.id == current_user_id:
-                    current_user_preserved = True
-                else:
-                    user_ids_to_del.add(u.id)
-
-        all_invites = db.query(InviteCode).all()
-        invite_ids_to_del = {
-            inv.id
-            for inv in all_invites
-            if (
-                ((dt := _ensure_utc(inv.created_at)) is not None and dt >= started_at)
-                or inv.created_by_user_id in user_ids_to_del
-            )
-        }
-        if user_ids_to_del:
-            (
-                db.query(InviteCode)
-                .filter(InviteCode.used_by_user_id.in_(user_ids_to_del))
-                .update({InviteCode.used_by_user_id: None}, synchronize_session=False)
-            )
-        deleted["invite_codes"] = (
-            db.query(InviteCode)
-            .filter(InviteCode.id.in_(invite_ids_to_del))
-            .delete(synchronize_session=False)
-            if invite_ids_to_del
-            else 0
-        )
-        deleted["users"] = (
-            db.query(User)
-            .filter(User.id.in_(user_ids_to_del))
-            .delete(synchronize_session=False)
-            if user_ids_to_del
-            else 0
-        )
-
-        all_contacts = db.query(TelegramContact).all()
-        contact_ids_to_del = {
-            c.id
-            for c in all_contacts
-            if (dt := _ensure_utc(c.updated_at)) is not None and dt >= started_at
-        }
-        deleted["telegram_contacts"] = (
-            db.query(TelegramContact)
-            .filter(TelegramContact.id.in_(contact_ids_to_del))
-            .delete(synchronize_session=False)
-            if contact_ids_to_del
-            else 0
-        )
-
-        for model, key_name in (
-            (ClimateSensorReading, "climate_sensors"),
-            (PhReading, "ph_readings"),
-            (PeripheralLog, "peripheral_logs"),
-        ):
-            rows = db.query(model).all()
-            ids_to_del = {
-                r.id
-                for r in rows
-                if (dt := _ensure_utc(r.recorded_at)) is not None and dt >= started_at
+            all_insts = db.query(Installation).all()
+            inst_ids_to_del = {
+                inst.id
+                for inst in all_insts
+                if (dt := _ensure_utc(inst.created_at)) is not None and dt >= started_at
             }
-            deleted[key_name] = (
-                db.query(model)
-                .filter(model.id.in_(ids_to_del))
+
+            all_cams = db.query(Camera).all()
+            cams_to_del = [
+                cam
+                for cam in all_cams
+                if (dt := _ensure_utc(cam.created_at)) is not None and dt >= started_at
+            ]
+            cam_ids_to_del = {cam.id for cam in cams_to_del}
+            cam_hw_to_del = {cam.hardware_id for cam in cams_to_del}
+
+            all_caps = db.query(Capture).all()
+            caps_to_del = [
+                cap
+                for cap in all_caps
+                if (
+                    ((dt := _ensure_utc(cap.captured_at)) is not None and dt >= started_at)
+                    or cap.installation_id in inst_ids_to_del
+                )
+            ]
+            cap_ids_to_del = {cap.id for cap in caps_to_del}
+
+            removed_files = 0
+            for cap in caps_to_del:
+                removed_files += _remove_capture_files(cap, target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["media_files"] = removed_files
+
+            if cap_ids_to_del:
+                deleted["measurements"] = (
+                    db.query(PlantMeasurement)
+                    .filter(PlantMeasurement.capture_id.in_(cap_ids_to_del))
+                    .delete(synchronize_session=False)
+                )
+                deleted["captures"] = (
+                    db.query(Capture)
+                    .filter(Capture.id.in_(cap_ids_to_del))
+                    .delete(synchronize_session=False)
+                )
+            else:
+                deleted["measurements"] = 0
+                deleted["captures"] = 0
+
+            if cam_ids_to_del:
+                (
+                    db.query(Capture)
+                    .filter(Capture.camera_id.in_(cam_ids_to_del))
+                    .update({Capture.camera_id: None}, synchronize_session=False)
+                )
+                for hw_id in cam_hw_to_del:
+                    live_manager.stop(hw_id)
+
+            if inst_ids_to_del:
+                (
+                    db.query(Camera)
+                    .filter(Camera.installation_id.in_(inst_ids_to_del))
+                    .update({Camera.installation_id: None}, synchronize_session=False)
+                )
+
+            all_cmds = db.query(EdgeCommand).all()
+            cmd_ids_to_del = {
+                cmd.id
+                for cmd in all_cmds
+                if (
+                    ((dt := _ensure_utc(cmd.created_at)) is not None and dt >= started_at)
+                    or (
+                        cmd.installation_id is not None
+                        and cmd.installation_id in inst_ids_to_del
+                    )
+                )
+            }
+            deleted["edge_commands"] = (
+                db.query(EdgeCommand)
+                .filter(EdgeCommand.id.in_(cmd_ids_to_del))
                 .delete(synchronize_session=False)
-                if ids_to_del
+                if cmd_ids_to_del
                 else 0
             )
 
-        all_settings = db.query(SystemSetting).all()
-        setting_keys_to_del = [
-            s.key
-            for s in all_settings
-            if s.key not in _PRESERVED_SESSION_SETTING_KEYS
-            and (dt := _ensure_utc(s.updated_at)) is not None
-            and dt >= started_at
-        ]
-        deleted["system_settings"] = (
-            db.query(SystemSetting)
-            .filter(SystemSetting.key.in_(setting_keys_to_del))
-            .delete(synchronize_session=False)
-            if setting_keys_to_del
-            else 0
-        )
+            deleted["cameras"] = (
+                db.query(Camera)
+                .filter(Camera.id.in_(cam_ids_to_del))
+                .delete(synchronize_session=False)
+                if cam_ids_to_del
+                else 0
+            )
+            deleted["installations"] = (
+                db.query(Installation)
+                .filter(Installation.id.in_(inst_ids_to_del))
+                .delete(synchronize_session=False)
+                if inst_ids_to_del
+                else 0
+            )
 
-        db.commit()
-        remaining_active = (
-            db.query(Installation).filter(Installation.is_archived.is_(False)).all()
-        )
-        sync_app_state_pins(compute_active_pin_states(db, remaining_active))
+            all_users = db.query(User).all()
+            user_ids_to_del: set[int] = set()
+            for u in all_users:
+                dt = _ensure_utc(u.authorized_at)
+                if dt is not None and dt >= started_at:
+                    if current_user_id is not None and u.id == current_user_id:
+                        current_user_preserved = True
+                    else:
+                        user_ids_to_del.add(u.id)
 
-    elif action == "units_and_cameras":
-        deleted["media_files"] = _clear_media_directory(target_media_dir)
-        deleted["measurements"] = db.query(PlantMeasurement).delete(
-            synchronize_session=False
-        )
-        deleted["captures"] = db.query(Capture).delete(synchronize_session=False)
-        deleted["edge_commands"] = db.query(EdgeCommand).delete(
-            synchronize_session=False
-        )
-        deleted["cameras"] = db.query(Camera).delete(synchronize_session=False)
-        deleted["installations"] = db.query(Installation).delete(
-            synchronize_session=False
-        )
+            all_invites = db.query(InviteCode).all()
+            invite_ids_to_del = {
+                inv.id
+                for inv in all_invites
+                if (
+                    ((dt := _ensure_utc(inv.created_at)) is not None and dt >= started_at)
+                    or inv.created_by_user_id in user_ids_to_del
+                )
+            }
+            if user_ids_to_del:
+                (
+                    db.query(InviteCode)
+                    .filter(InviteCode.used_by_user_id.in_(user_ids_to_del))
+                    .update({InviteCode.used_by_user_id: None}, synchronize_session=False)
+                )
+            deleted["invite_codes"] = (
+                db.query(InviteCode)
+                .filter(InviteCode.id.in_(invite_ids_to_del))
+                .delete(synchronize_session=False)
+                if invite_ids_to_del
+                else 0
+            )
+            deleted["users"] = (
+                db.query(User)
+                .filter(User.id.in_(user_ids_to_del))
+                .delete(synchronize_session=False)
+                if user_ids_to_del
+                else 0
+            )
 
-        all_settings = db.query(SystemSetting).all()
-        keys_to_del = [
-            s.key for s in all_settings if _is_units_cameras_setting_key(s.key)
-        ]
-        deleted["system_settings"] = (
-            db.query(SystemSetting)
-            .filter(SystemSetting.key.in_(keys_to_del))
-            .delete(synchronize_session=False)
-            if keys_to_del
-            else 0
-        )
-        db.commit()
-        live_manager.stop_all()
-        sync_app_state_pins({})
+            all_contacts = db.query(TelegramContact).all()
+            contact_ids_to_del = {
+                c.id
+                for c in all_contacts
+                if (dt := _ensure_utc(c.updated_at)) is not None and dt >= started_at
+            }
+            deleted["telegram_contacts"] = (
+                db.query(TelegramContact)
+                .filter(TelegramContact.id.in_(contact_ids_to_del))
+                .delete(synchronize_session=False)
+                if contact_ids_to_del
+                else 0
+            )
 
-    elif action == "full_reset":
-        deleted["media_files"] = _clear_media_directory(target_media_dir)
-        deleted["measurements"] = db.query(PlantMeasurement).delete(
-            synchronize_session=False
-        )
-        deleted["captures"] = db.query(Capture).delete(synchronize_session=False)
-        deleted["edge_commands"] = db.query(EdgeCommand).delete(
-            synchronize_session=False
-        )
-        deleted["cameras"] = db.query(Camera).delete(synchronize_session=False)
-        deleted["installations"] = db.query(Installation).delete(
-            synchronize_session=False
-        )
-        deleted["invite_codes"] = db.query(InviteCode).delete(synchronize_session=False)
-        deleted["telegram_contacts"] = db.query(TelegramContact).delete(
-            synchronize_session=False
-        )
-        deleted["climate_sensors"] = db.query(ClimateSensorReading).delete(
-            synchronize_session=False
-        )
-        deleted["ph_readings"] = db.query(PhReading).delete(synchronize_session=False)
-        deleted["peripheral_logs"] = db.query(PeripheralLog).delete(
-            synchronize_session=False
-        )
-        deleted["system_settings"] = db.query(SystemSetting).delete(
-            synchronize_session=False
-        )
-        deleted["users"] = db.query(User).delete(synchronize_session=False)
-        db.commit()
-        live_manager.stop_all()
-        app_state.clear()
+            for model, key_name in (
+                (ClimateSensorReading, "climate_sensors"),
+                (PhReading, "ph_readings"),
+                (PeripheralLog, "peripheral_logs"),
+            ):
+                rows = db.query(model).all()
+                ids_to_del = {
+                    r.id
+                    for r in rows
+                    if (dt := _ensure_utc(r.recorded_at)) is not None and dt >= started_at
+                }
+                deleted[key_name] = (
+                    db.query(model)
+                    .filter(model.id.in_(ids_to_del))
+                    .delete(synchronize_session=False)
+                    if ids_to_del
+                    else 0
+                )
+
+            all_settings = db.query(SystemSetting).all()
+            setting_keys_to_del = [
+                s.key
+                for s in all_settings
+                if s.key not in _PRESERVED_SESSION_SETTING_KEYS
+                and (dt := _ensure_utc(s.updated_at)) is not None
+                and dt >= started_at
+            ]
+            deleted["system_settings"] = (
+                db.query(SystemSetting)
+                .filter(SystemSetting.key.in_(setting_keys_to_del))
+                .delete(synchronize_session=False)
+                if setting_keys_to_del
+                else 0
+            )
+
+            db.commit()
+            remaining_active = (
+                db.query(Installation).filter(Installation.is_archived.is_(False)).all()
+            )
+            sync_app_state_pins(compute_active_pin_states(db, remaining_active))
+
+        elif action == "units_and_cameras":
+            deleted["media_files"] = _clear_media_directory(target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["measurements"] = db.query(PlantMeasurement).delete(
+                synchronize_session=False
+            )
+            deleted["captures"] = db.query(Capture).delete(synchronize_session=False)
+            deleted["edge_commands"] = db.query(EdgeCommand).delete(
+                synchronize_session=False
+            )
+            deleted["cameras"] = db.query(Camera).delete(synchronize_session=False)
+            deleted["installations"] = db.query(Installation).delete(
+                synchronize_session=False
+            )
+
+            all_settings = db.query(SystemSetting).all()
+            keys_to_del = [
+                s.key for s in all_settings if _is_units_cameras_setting_key(s.key)
+            ]
+            deleted["system_settings"] = (
+                db.query(SystemSetting)
+                .filter(SystemSetting.key.in_(keys_to_del))
+                .delete(synchronize_session=False)
+                if keys_to_del
+                else 0
+            )
+            db.commit()
+            live_manager.stop_all()
+            sync_app_state_pins({})
+
+        elif action == "full_reset":
+            deleted["media_files"] = _clear_media_directory(target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["measurements"] = db.query(PlantMeasurement).delete(
+                synchronize_session=False
+            )
+            deleted["captures"] = db.query(Capture).delete(synchronize_session=False)
+            deleted["edge_commands"] = db.query(EdgeCommand).delete(
+                synchronize_session=False
+            )
+            deleted["cameras"] = db.query(Camera).delete(synchronize_session=False)
+            deleted["installations"] = db.query(Installation).delete(
+                synchronize_session=False
+            )
+            deleted["invite_codes"] = db.query(InviteCode).delete(synchronize_session=False)
+            deleted["telegram_contacts"] = db.query(TelegramContact).delete(
+                synchronize_session=False
+            )
+            deleted["climate_sensors"] = db.query(ClimateSensorReading).delete(
+                synchronize_session=False
+            )
+            deleted["ph_readings"] = db.query(PhReading).delete(synchronize_session=False)
+            deleted["peripheral_logs"] = db.query(PeripheralLog).delete(
+                synchronize_session=False
+            )
+            deleted["system_settings"] = db.query(SystemSetting).delete(
+                synchronize_session=False
+            )
+            deleted["users"] = db.query(User).delete(synchronize_session=False)
+            db.commit()
+            live_manager.stop_all()
+            app_state.clear()
+
+    finally:
+        _finalize_media_backup_manifest(media_bak_dir, backup_path, target_media_dir, moved_media_rels)
 
     status_after = get_db_status_payload(db, media_dir=target_media_dir)
     return {
@@ -504,6 +553,7 @@ def run_db_maintenance(
         "deleted": deleted,
         "current_user_preserved": current_user_preserved,
         "backup_path": backup_path,
+        "latest_backup": get_latest_sqlite_backup(db),
         **status_after,
     }
 
@@ -571,6 +621,68 @@ def _get_sqlite_backup_dir(src_path: Path) -> Path:
     )
 
 
+def _get_media_backup_dir(db_path: Path) -> Path:
+    return _get_sqlite_backup_dir(db_path) / f"{db_path.name}.media-bak"
+
+
+def _clear_dir(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _prepare_media_backup_dir(db: Session, backup_path: str | None) -> Path | None:
+    if not backup_path:
+        return None
+    db_path = _get_sqlite_db_path(db)
+    if db_path is None:
+        return None
+    bak_dir = _get_media_backup_dir(db_path)
+    _clear_dir(bak_dir)
+    bak_dir.mkdir(parents=True, exist_ok=True)
+    return bak_dir
+
+
+def _finalize_media_backup_manifest(
+    bak_dir: Path | None,
+    backup_path: str | None,
+    media_dir: Path,
+    moved_rel_paths: list[str],
+) -> None:
+    if bak_dir is None or not backup_path:
+        return
+    if not moved_rel_paths:
+        _clear_dir(bak_dir)
+        return
+    manifest = {
+        "backup_filename": Path(backup_path).name,
+        "media_dir": str(media_dir.resolve()),
+        "files": moved_rel_paths,
+        "files_count": len(moved_rel_paths),
+    }
+    (bak_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def _read_media_backup_info(db_path: Path, latest_filename: str) -> dict[str, Any] | None:
+    bak_dir = _get_media_backup_dir(db_path)
+    manifest_path = bak_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("backup_filename") != latest_filename:
+        return None
+    files = data.get("files")
+    if not isinstance(files, list):
+        return None
+    return data
+
+
 def _prune_old_sqlite_backups(src_path: Path, backup_dir: Path, keep_path: Path) -> None:
     """Удаляет все предыдущие бэкапы SQLite, оставляя только keep_path."""
     keep_resolved = keep_path.resolve()
@@ -583,7 +695,7 @@ def _prune_old_sqlite_backups(src_path: Path, backup_dir: Path, keep_path: Path)
 
 
 def get_latest_sqlite_backup(db: Session) -> dict[str, Any] | None:
-    """Возвращает метаданные самого свежего бэкапа SQLite."""
+    """Возвращает метаданные самого свежего бэкапа SQLite и привязанных медиафайлов."""
     db_path = _get_sqlite_db_path(db)
     if db_path is None:
         return None
@@ -597,16 +709,26 @@ def get_latest_sqlite_backup(db: Session) -> dict[str, Any] | None:
         return None
     latest = candidates[0]
     st = latest.stat()
+    media_info = _read_media_backup_info(db_path, latest.name)
+    media_files_count = (
+        len(media_info.get("files") or []) if isinstance(media_info, dict) else 0
+    )
     return {
         "path": str(latest),
         "filename": latest.name,
         "size_bytes": int(st.st_size),
         "created_at": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
+        "media_files_count": media_files_count,
+        "has_media_backup": media_files_count > 0,
     }
 
 
-def rollback_to_latest_sqlite_backup(db: Session) -> dict[str, Any]:
-    """Восстанавливает файловую SQLite БД из последнего бэкапа через Connection.backup()."""
+def rollback_to_latest_sqlite_backup(
+    db: Session,
+    *,
+    media_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Восстанавливает SQLite БД и привязанные медиафайлы из последнего бэкапа."""
     db_path = _get_sqlite_db_path(db)
     if db_path is None:
         raise ValueError("Откат доступен только для файловой базы SQLite.")
@@ -617,26 +739,54 @@ def rollback_to_latest_sqlite_backup(db: Session) -> dict[str, Any]:
     if not backup_path.is_file():
         raise FileNotFoundError("Файл резервной копии базы данных недоступен.")
 
+    bind = db.get_bind()
     db.close()
-    src = sqlite3.connect(str(backup_path))
-    dst = sqlite3.connect(str(db_path))
+    if bind is not None:
+        with contextlib.suppress(Exception):
+            bind.dispose()
+
+    src = sqlite3.connect(str(backup_path), timeout=30.0)
+    dst = sqlite3.connect(str(db_path), timeout=30.0)
     try:
         src.backup(dst)
+        with contextlib.suppress(sqlite3.Error):
+            dst.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         dst.commit()
     finally:
         dst.close()
         src.close()
 
-    try:
-        bind = db.get_bind()
-        if bind is not None:
+    if bind is not None:
+        with contextlib.suppress(Exception):
             bind.dispose()
-    except Exception:  # noqa: BLE001
-        pass
+
+    restored_media_files = 0
+    media_info = _read_media_backup_info(db_path, backup_path.name)
+    if media_info is not None:
+        bak_dir = _get_media_backup_dir(db_path)
+        bak_root = bak_dir.resolve()
+        target_media_dir = (media_dir or edge_api.get_media_dir()).resolve()
+        for rel in media_info.get("files") or []:
+            if not isinstance(rel, str) or not rel:
+                continue
+            try:
+                src_file = (bak_dir / rel).resolve()
+                dst_file = (target_media_dir / rel).resolve()
+                if not src_file.is_file() or not src_file.is_relative_to(bak_root):
+                    continue
+                if not dst_file.is_relative_to(target_media_dir):
+                    continue
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src_file), str(dst_file))
+                restored_media_files += 1
+            except (OSError, ValueError) as exc:
+                logger.warning("Не удалось восстановить медиафайл %s: %s", rel, exc)
+        _clear_dir(bak_dir)
 
     return {
         "restored_from": str(backup_path),
         "restored_filename": backup_path.name,
+        "restored_media_files": restored_media_files,
     }
 
 
@@ -668,8 +818,8 @@ def _create_sqlite_backup(db: Session, *, label: str = "cleanup") -> str | None:
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
     try:
-        src_conn = sqlite3.connect(str(src_path))
-        dst_conn = sqlite3.connect(str(backup_path))
+        src_conn = sqlite3.connect(str(src_path), timeout=30.0)
+        dst_conn = sqlite3.connect(str(backup_path), timeout=30.0)
         src_conn.backup(dst_conn)
         _prune_old_sqlite_backups(src_path, backup_dir, backup_path)
     except Exception as exc:  # noqa: BLE001
@@ -927,26 +1077,39 @@ def cleanup_captures(
 
     backup_path = _create_sqlite_backup(db, label="cleanup")
     cap_ids_to_del = [item["capture_id"] for item in matched]
+    media_bak_dir = _prepare_media_backup_dir(db, backup_path)
+    moved_media_rels: list[str] = []
     removed_files = 0
-    for item in matched:
-        removed_files += _remove_capture_files(item["capture"], target_media_dir)
+    try:
+        for item in matched:
+            removed_files += _remove_capture_files(
+                item["capture"],
+                target_media_dir,
+                backup_media_root=media_bak_dir,
+                moved_rel_paths=moved_media_rels,
+            )
 
-    deleted_meas = (
-        db.query(PlantMeasurement)
-        .filter(PlantMeasurement.capture_id.in_(cap_ids_to_del))
-        .delete(synchronize_session=False)
-    )
-    deleted_caps = (
-        db.query(Capture)
-        .filter(Capture.id.in_(cap_ids_to_del))
-        .delete(synchronize_session=False)
-    )
-    db.commit()
+        deleted_meas = (
+            db.query(PlantMeasurement)
+            .filter(PlantMeasurement.capture_id.in_(cap_ids_to_del))
+            .delete(synchronize_session=False)
+        )
+        deleted_caps = (
+            db.query(Capture)
+            .filter(Capture.id.in_(cap_ids_to_del))
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+    finally:
+        _finalize_media_backup_manifest(
+            media_bak_dir, backup_path, target_media_dir, moved_media_rels
+        )
 
     status_payload = get_db_status_payload(db, media_dir=target_media_dir)
     return {
         "status": "ok",
         "backup_path": backup_path,
+        "latest_backup": get_latest_sqlite_backup(db),
         "deleted": {
             "captures": deleted_caps,
             "measurements": deleted_meas,

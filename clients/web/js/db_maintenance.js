@@ -9,6 +9,7 @@ let dbModalCtrl = null;
 let onDbChangedCallback = null;
 let isBusy = false;
 let lastCleanupPreview = null;
+let lastLatestBackup = null;
 
 const DB_ACTIONS = {
   media_only: {
@@ -126,6 +127,9 @@ function renderDbStatus(data) {
     const sizeText = formatBytes(stats.media_size_bytes);
     mediaEl.textContent = `${filesCount} шт. (${sizeText})`;
   }
+  if (Object.prototype.hasOwnProperty.call(data, 'latest_backup')) {
+    updateRollbackButtonState(data.latest_backup);
+  }
 }
 
 function setActionButtonsDisabled(disabled) {
@@ -146,38 +150,96 @@ function setActionButtonsDisabled(disabled) {
       Number(lastCleanupPreview.matched_captures || 0) <= 0;
   }
   const rollbackBtn = document.getElementById('db-rollback-btn');
-  if (rollbackBtn && disabled) rollbackBtn.disabled = true;
+  if (rollbackBtn) {
+    const hasBackup = Boolean(lastLatestBackup && lastLatestBackup.filename);
+    rollbackBtn.disabled = Boolean(disabled) || !hasBackup;
+  }
 }
 
 function updateRollbackButtonState(latestBackup) {
+  lastLatestBackup = latestBackup || null;
   const btn = document.getElementById('db-rollback-btn');
+  const badge = document.getElementById('db-rollback-badge');
   const hint = document.getElementById('db-rollback-hint');
-  const hasBackup = Boolean(latestBackup && latestBackup.filename);
-  if (btn) btn.disabled = !hasBackup || isBusy;
+  const meta = document.getElementById('db-rollback-meta');
+  const hasBackup = Boolean(lastLatestBackup && lastLatestBackup.filename);
+  const mediaCount = Number(lastLatestBackup?.media_files_count || 0);
+  const hasMedia = hasBackup && Boolean(lastLatestBackup?.has_media_backup || mediaCount > 0);
+  const dateText = hasBackup ? formatDateTime(lastLatestBackup.created_at) : 'Не создан';
+
+  if (btn) {
+    btn.disabled = !hasBackup || isBusy;
+    btn.title = !hasBackup
+      ? 'Резервная копия ещё не создана'
+      : hasMedia
+        ? `Восстановит БД и ${mediaCount} медиафайлов из бэкапа от ${dateText}`
+        : `Восстановит записи SQLite от ${dateText} (без копии медиафайлов)`;
+  }
+  if (badge) {
+    badge.classList.toggle('is-empty', !hasBackup);
+    badge.title = hasBackup
+      ? lastLatestBackup.filename
+      : 'Резервная копия ещё не создана';
+  }
   if (hint) {
-    hint.textContent = hasBackup
-      ? `Последний бэкап: ${latestBackup.filename}`
-      : 'Бэкап ещё не создан';
+    hint.textContent = dateText;
+  }
+  if (meta) {
+    if (!hasBackup) {
+      meta.textContent = '';
+      meta.classList.add('hidden');
+    } else if (hasMedia) {
+      meta.textContent = `· медиа: ${mediaCount} шт.`;
+      meta.classList.remove('hidden');
+    } else {
+      meta.textContent = '· только БД';
+      meta.classList.remove('hidden');
+    }
   }
 }
 
 async function handleDbRollback() {
-  if (isBusy) return;
+  if (currentRole !== 'developer' || isBusy) return;
+  const hasBackup = Boolean(lastLatestBackup && lastLatestBackup.filename);
+  if (!hasBackup) return;
+
+  const dateText = formatDateTime(lastLatestBackup.created_at);
+  const mediaCount = Number(lastLatestBackup.media_files_count || 0);
+  const hasMedia = Boolean(lastLatestBackup.has_media_backup || mediaCount > 0);
+  const confirmMsg = hasMedia
+    ? `Восстановить базу данных и ${mediaCount} удалённых медиафайлов из бэкапа от ${dateText}? Все изменения после этого момента будут отменены.`
+    : `Восстановить записи SQLite из бэкапа от ${dateText}? Все изменения БД после этого момента будут отменены (резервная копия JPEG для этого бэкапа отсутствует).`;
+
+  const confirmed = await showConfirm(
+    confirmMsg,
+    'Откат к последнему бэкапу',
+    'Откатить',
+    'Отмена'
+  );
+  if (!confirmed) return;
+
   isBusy = true;
-  setButtonsDisabled(true);
+  setActionButtonsDisabled(true);
   setDbError('');
   try {
     const res = await api.rollbackDb();
     invalidateCleanupPreview();
     if (res && res.status) renderDbStatus(res.status);
     updateRollbackButtonState(res ? res.latest_backup : null);
-    showToast(`База восстановлена из ${res.restored_filename || 'бэкапа'}`, 'success');
+    const restoredMedia = Number(res?.restored_media_files || 0);
+    const toastMsg = restoredMedia > 0
+      ? `Восстановлены БД и ${restoredMedia} медиафайлов`
+      : 'База данных восстановлена из последнего бэкапа';
+    showToast(toastMsg, 'success');
     await refreshDbStatus();
+    if (typeof onDbChangedCallback === 'function') {
+      await onDbChangedCallback({ action: 'rollback', fullReset: false, result: res });
+    }
   } catch (err) {
     setDbError(err.message || 'Не удалось откатить базу данных');
   } finally {
     isBusy = false;
-    setButtonsDisabled(false);
+    setActionButtonsDisabled(false);
     syncCleanupInputsState();
   }
 }
@@ -335,7 +397,7 @@ async function handleCleanupApply() {
       await refreshDbStatus();
     }
     const delCaps = res?.deleted?.captures ?? count;
-    const bakHint = res?.backup_path ? ` · бэкап: ${res.backup_path}` : '';
+    const bakHint = res?.backup_path ? ' · бэкап создан' : '';
     showToast(`Удалено снимков: ${delCaps}${bakHint}`);
     if (typeof onDbChangedCallback === 'function') {
       await onDbChangedCallback({ action: 'cleanup_captures', fullReset: false, result: res });

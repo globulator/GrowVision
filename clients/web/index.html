@@ -465,7 +465,7 @@
         <div id="gallery-relabel-panel" class="gallery-relabel-panel hidden">
           <div class="relabel-panel-header">
             <h4 class="relabel-panel-title">Ручная переразметка кадра</h4>
-            <span class="relabel-panel-hint">Включите параметры, которые нужно скорректировать</span>
+            <span class="relabel-panel-hint">Включите нужные параметры и выберите область действия</span>
           </div>
 
           <div class="relabel-rows">
@@ -477,9 +477,21 @@
               </label>
               <span class="relabel-row-label">Количество кустов:</span>
               <div class="relabel-row-controls relabel-count-controls">
-                <button type="button" id="relabel-count-dec" class="btn btn-secondary btn-compact relabel-step-btn" title="Уменьшить" aria-label="Уменьшить количество кустов" disabled>−</button>
-                <input type="number" id="relabel-count-input" class="form-input relabel-count-input" min="0" step="1" value="0" disabled>
-                <button type="button" id="relabel-count-inc" class="btn btn-secondary btn-compact relabel-step-btn" title="Увеличить" aria-label="Увеличить количество кустов" disabled>+</button>
+                <input
+                  type="number"
+                  id="relabel-count-input"
+                  class="form-input relabel-count-input"
+                  min="0"
+                  step="1"
+                  value="0"
+                  data-stepper="compact"
+                  aria-label="Количество кустов"
+                  disabled
+                >
+                <div id="relabel-count-scope-control" class="segmented-control relabel-scope-control" role="group" aria-label="Область применения количества кустов">
+                  <button type="button" class="seg-btn active" data-scope="current" disabled>Текущий</button>
+                  <button type="button" class="seg-btn" data-scope="all" disabled>Все кадры</button>
+                </div>
               </div>
             </div>
 
@@ -492,30 +504,51 @@
               <span class="relabel-row-label">Площадь растений:</span>
               <div class="relabel-row-controls relabel-area-controls">
                 <span id="relabel-current-area" class="relabel-current-area">—</span>
-                <div id="relabel-area-dir-control" class="segmented-control relabel-area-dir-control">
+                <div id="relabel-area-dir-control" class="segmented-control relabel-area-dir-control" role="group" aria-label="Коррекция площади">
                   <button type="button" class="seg-btn" data-dir="smaller" disabled>Меньше</button>
                   <button type="button" class="seg-btn" data-dir="larger" disabled>Больше</button>
                 </div>
-                <input type="number" id="relabel-area-value-input" class="form-input relabel-area-value-input" step="0.1" min="0.1" placeholder="Точно, опц." disabled>
+                <div id="relabel-area-scope-control" class="segmented-control relabel-scope-control" role="group" aria-label="Область применения коррекции площади">
+                  <button type="button" class="seg-btn active" data-scope="current" disabled>Текущий</button>
+                  <button type="button" class="seg-btn" data-scope="all" disabled>Все кадры</button>
+                </div>
               </div>
             </div>
 
+            <!-- Строка 3: Масштаб (ArUco) -->
             <div class="relabel-row">
-              <label class="toggle-switch relabel-row-toggle" aria-label="Корректировать ArUco-маркер">
+              <label class="toggle-switch relabel-row-toggle" aria-label="Корректировать масштаб по маркеру ArUco">
                 <input type="checkbox" id="relabel-aruco-toggle">
                 <span class="toggle-slider"></span>
               </label>
-              <span class="relabel-row-label">ArUco-маркер:</span>
+              <div class="relabel-row-label-wrap">
+                <span class="relabel-row-label">Масштаб (ArUco):</span>
+                <span id="relabel-aruco-status-badge" class="role-badge aruco-status-badge is-missing">Не найден</span>
+              </div>
               <div class="relabel-row-controls relabel-aruco-controls">
-                <span id="relabel-aruco-size" class="relabel-current-area">по настройкам установки</span>
-                <div id="relabel-aruco-action-control" class="segmented-control relabel-aruco-action-control">
-                  <button type="button" class="seg-btn active" data-aruco-action="redetect" disabled>Пересчитать</button>
-                  <button type="button" class="seg-btn" data-aruco-action="clear" disabled>Нет маркера</button>
+                <div class="relabel-aruco-size-group" title="Сторона маркера в мм (изменение обновляет настройку установки)">
+                  <span class="relabel-aruco-unit">Сторона:</span>
+                  <input
+                    type="number"
+                    id="relabel-aruco-size-input"
+                    class="form-input relabel-aruco-size-input"
+                    min="0.1"
+                    step="0.1"
+                    placeholder="мм"
+                    data-stepper="compact"
+                    aria-label="Сторона маркера ArUco, мм"
+                    disabled
+                  >
+                  <span class="relabel-aruco-unit">мм</span>
                 </div>
-                <label class="relabel-aruco-all-label">
-                  <input type="checkbox" id="relabel-aruco-apply-all" disabled>
-                  <span>Ко всем снимкам установки</span>
-                </label>
+                <div id="relabel-aruco-action-control" class="segmented-control relabel-aruco-action-control" role="group" aria-label="Действие с маркером ArUco">
+                  <button type="button" class="seg-btn active" data-aruco-action="redetect" disabled>Найти</button>
+                  <button type="button" class="seg-btn" data-aruco-action="apply" disabled>Применить</button>
+                </div>
+                <div id="relabel-aruco-apply-scope-control" class="segmented-control relabel-scope-control relabel-aruco-apply-scope hidden" role="group" aria-label="Куда применить маркер текущего кадра">
+                  <button type="button" class="seg-btn active" data-aruco-scope="missing" disabled>Без маркера</button>
+                  <button type="button" class="seg-btn" data-aruco-scope="all" disabled>Все кадры</button>
+                </div>
               </div>
             </div>
           </div>
@@ -523,6 +556,7 @@
           <div id="gallery-relabel-error" class="form-error-inline hidden"></div>
 
           <div class="relabel-panel-footer">
+            <span id="relabel-apply-summary" class="relabel-apply-summary">Выберите параметры выше</span>
             <button type="button" id="gallery-relabel-apply-btn" class="btn btn-primary" disabled>Применить</button>
           </div>
         </div>
@@ -560,6 +594,14 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Всплывающий индикатор длительной операции (сборка GIF / переразметка) -->
+  <div id="task-loading-overlay" class="modal-backdrop task-loading-overlay hidden" role="dialog" aria-modal="true" aria-live="polite">
+    <div class="task-loading-card glass-panel">
+      <div id="task-loading-spinner-host"></div>
+      <div id="task-loading-hint" class="task-loading-hint hidden"></div>
     </div>
   </div>
 
@@ -1464,13 +1506,17 @@
           <button
             type="button"
             id="db-rollback-btn"
-            class="btn btn-secondary"
+            class="btn btn-secondary db-rollback-btn"
             disabled
-            title="Восстанавливает записи SQLite из последнего бэкапа (удалённые JPEG-файлы с диска не возвращаются)"
+            title="Восстанавливает базу данных из последнего бэкапа"
           >
-            Отменить последнее изменение
+            Откат
           </button>
-          <span id="db-rollback-hint" class="db-action-desc">Бэкап ещё не создан</span>
+          <div id="db-rollback-badge" class="db-rollback-badge" title="Резервная копия ещё не создана">
+            <span class="db-rollback-badge-label">Последний бэкап</span>
+            <span id="db-rollback-hint" class="db-rollback-badge-value">Не создан</span>
+            <span id="db-rollback-meta" class="db-rollback-badge-meta hidden"></span>
+          </div>
         </div>
 
         <div id="db-maintenance-error" class="form-error-inline hidden"></div>
@@ -1478,38 +1524,43 @@
         <section class="db-cleanup-panel" aria-label="Очистка ночных и тёмных кадров">
           <div class="db-cleanup-header">
             <span class="db-action-title">Очистить ночные / тёмные кадры</span>
-            <span class="db-action-desc">Сначала предпросмотр; перед удалением автоматически создаётся бэкап SQLite</span>
+            <span class="db-action-desc">Сначала предпросмотр; перед удалением автоматически создаётся бэкап БД и удаляемых файлов</span>
           </div>
 
           <div class="db-cleanup-options">
-            <label class="db-cleanup-check">
-              <input type="checkbox" id="db-cleanup-filter-night" checked>
-              <span>Удалять кадры в ночное время по расписанию</span>
-            </label>
+            <div class="db-cleanup-group">
+              <label class="db-cleanup-check">
+                <input type="checkbox" id="db-cleanup-filter-night" checked>
+                <span>Удалять кадры в ночное время по расписанию</span>
+              </label>
 
-            <div class="db-cleanup-window-row">
-              <select id="db-cleanup-schedule-mode" class="form-input db-cleanup-select" aria-label="Источник расписания светового дня">
-                <option value="auto">По расписанию установок</option>
-                <option value="custom">В указанное окно для всех</option>
-              </select>
-              <div class="db-cleanup-time-pair">
-                <span>День:</span>
-                <input type="time" id="db-cleanup-day-start" class="form-input db-cleanup-time" value="08:00" aria-label="Начало светового дня">
-                <span>–</span>
-                <input type="time" id="db-cleanup-day-end" class="form-input db-cleanup-time" value="22:00" aria-label="Конец светового дня">
+              <div class="db-cleanup-window-row">
+                <select id="db-cleanup-schedule-mode" class="form-input db-cleanup-select" aria-label="Источник расписания светового дня">
+                  <option value="auto">По расписанию установок</option>
+                  <option value="custom">В указанное окно для всех</option>
+                </select>
+                <div class="db-cleanup-time-pair">
+                  <span class="db-cleanup-inline-label">День:</span>
+                  <input type="time" id="db-cleanup-day-start" class="form-input db-cleanup-time" value="08:00" aria-label="Начало светового дня">
+                  <span class="db-cleanup-inline-sep">–</span>
+                  <input type="time" id="db-cleanup-day-end" class="form-input db-cleanup-time" value="22:00" aria-label="Конец светового дня">
+                </div>
               </div>
             </div>
 
-            <div class="db-cleanup-dark-row">
+            <div class="db-cleanup-group db-cleanup-dark-row">
               <label class="db-cleanup-check">
                 <input type="checkbox" id="db-cleanup-filter-dark">
-                <span>Также удалять слишком тёмные кадры (яркость &lt;</span>
+                <span>Удалять слишком тёмные кадры</span>
               </label>
-              <input type="number" id="db-cleanup-brightness" class="form-input db-cleanup-num" min="1" max="200" value="25" disabled aria-label="Порог яркости">
-              <span>из 255)</span>
+              <div class="db-cleanup-threshold">
+                <span class="db-cleanup-inline-label">Яркость &lt;</span>
+                <input type="number" id="db-cleanup-brightness" class="form-input db-cleanup-num" min="1" max="200" value="25" disabled aria-label="Порог яркости">
+                <span class="db-cleanup-inline-label">/ 255</span>
+              </div>
             </div>
 
-            <label class="db-cleanup-check">
+            <label class="db-cleanup-check db-cleanup-manual-row">
               <input type="checkbox" id="db-cleanup-keep-manual" checked>
               <span>Не удалять ручные снимки</span>
             </label>

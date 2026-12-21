@@ -155,7 +155,10 @@ def get_timelapse_frames(
                 "height_mm": height_mm,
                 "plants_count": plants_count,
                 "has_aruco": has_aruco,
+                "has_aruco_marker": has_aruco_marker,
                 "aruco_calibrated": has_aruco,
+                "aruco_area_px": cap.aruco_area_px,
+                "aruco_size_mm": inst.aruco_size_mm,
             }
         )
 

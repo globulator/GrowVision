@@ -8,11 +8,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from edge_agent.vision.pipeline import VisionPipeline
-from shared.cv_calibration import (
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from edge_agent.vision.calibration import (
     build_default_cv_weights_state,
     normalize_cv_weights_state,
 )
+from edge_agent.vision.pipeline import VisionPipeline
 
 
 def run_relabel_batch(payload: dict[str, Any]) -> dict[str, Any]:
@@ -33,6 +37,12 @@ def run_relabel_batch(payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(weights_state_raw, dict)
         else build_default_cv_weights_state()
     )
+
+    from edge_agent.vision import pipeline as pipeline_mod
+
+    v_mod = getattr(pipeline_mod, "_v", None)
+    if v_mod is not None and not getattr(v_mod, "CV2_AVAILABLE", False):
+        raise RuntimeError("OpenCV недоступен в окружении edge_agent")
 
     pipeline = VisionPipeline(
         model_path=model_path,
@@ -83,6 +93,8 @@ def run_relabel_batch(payload: dict[str, Any]) -> dict[str, Any]:
                 segmentation_mode=str(item.get("segmentation_mode") or "auto"),
                 persist=False,
             )
+            if not annotated_bytes:
+                raise RuntimeError("Пустой результат аннотации кадра")
             dest = Path(str(out_path_str))
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(annotated_bytes)
@@ -92,7 +104,10 @@ def run_relabel_batch(payload: dict[str, Any]) -> dict[str, Any]:
                     "ok": True,
                     "out_path": str(dest),
                     "aruco_area_px": aruco_area,
-                    "measurements": [m.model_dump() for m in measurements],
+                    "measurements": [
+                        m.model_dump() if hasattr(m, "model_dump") else dict(m)
+                        for m in measurements
+                    ],
                 }
             )
         except Exception as exc:  # noqa: BLE001
@@ -121,8 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     payload_path = Path(args.payload_json)
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
     out = run_relabel_batch(payload)
-    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "
-")
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     return 0
 
 
