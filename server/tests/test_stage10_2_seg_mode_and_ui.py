@@ -352,7 +352,26 @@ def test_web_ui_stage10_2_seg_mode_live_polish_and_gallery_pause():
         ids.forEach((id) => {{ elements[id] = makeEl(id); }});
         globalThis.document = {{
           getElementById: (id) => elements[id] || null,
-          createElement: () => makeEl('dyn'),
+          createElement: (tag) => {{
+            const el = makeEl('dyn');
+            if (tag === 'img') {{
+              el.naturalWidth = 10;
+              el.complete = false;
+              el.decode = () => Promise.resolve();
+              Object.defineProperty(el, 'src', {{
+                get() {{ return this._src || ''; }},
+                set(v) {{
+                  this._src = v;
+                  this.complete = Boolean(v);
+                  if (v && this.onload) {{
+                    setTimeout(() => {{ if (this._src && this.onload) this.onload(); }}, 0);
+                  }}
+                }},
+                configurable: true,
+              }});
+            }}
+            return el;
+          }},
           body: {{ classList: makeEl('body').classList }},
           querySelectorAll: () => [],
         }};

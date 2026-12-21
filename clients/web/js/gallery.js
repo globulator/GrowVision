@@ -44,6 +44,7 @@ let playTimer = null;
 let playbackSessionId = 0;
 let currentLoadId = 0;
 let isEncodingGif = false;
+let framesLoadPromise = null;
 let galleryCacheBuster = Date.now();
 let renderRequestId = 0;
 let galleryFrontImg = null;
@@ -283,19 +284,72 @@ async function loadCameraFrames({ preserveSelection = false } = {}) {
     renderGrowthChart();
   }
 
-  // Предзагрузка всех кадров в Image объекты (до 6 параллельно, 1 повтор при ошибке)
-  const images = new Array(filtered.length);
-  const concurrency = 6;
-  let cursor = 0;
+  framesLoadPromise = null;
+  if (filtered.length === 0) {
+    loadedImages = [];
+    updateFpsAndWarnings(0);
+    setControlsDisabled(false);
+    updatePlaybackUi();
+    updateRelabelUi();
+    return;
+  }
 
-  async function loadOne(idx) {
-    if (thisLoadId !== currentLoadId) return; // отмена
-    const frame = filtered[idx];
+  const frameUrls = filtered.map((frame) => {
     const rawUrl = frame.raw_url || frame.raw_image_url || '';
     const annUrl = frame.annotated_url || frame.annotated_image_url || '';
     const url = currentLayer === 'ann' && annUrl ? annUrl : (rawUrl || annUrl);
+    if (!url) return '';
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}t=${galleryCacheBuster}`;
+  });
 
-    return new Promise((resolve) => {
+  // Сразу готовим слоты с метаданными, чтобы открыть целевой кадр без ожидания всей пачки
+  const images = filtered.map((frame, idx) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.dataset.capturedAt = frame.captured_at || '';
+    img.dataset.areaDisplay = frame.area_display || '—';
+    img.dataset.targetSrc = frameUrls[idx];
+    img.dataset.loaded = 'false';
+    return img;
+  });
+  loadedImages = images;
+
+  const totalCount = images.length;
+  const durInput = document.getElementById('gallery-duration-input');
+  if (durInput) {
+    durInput.min = '1';
+    durInput.step = '1';
+    const recommendedSec = Math.max(1, Math.round(totalCount / 15));
+    durInput.value = String(recommendedSec);
+  }
+  updateFpsAndWarnings(totalCount);
+
+  // Определяем целевой кадр (последний или сохранённый при смене слоя)
+  let targetFrameIndex = Math.max(0, totalCount - 1);
+  if (preserveSelection && totalCount > 0) {
+    if (prevCaptureId !== null && prevCaptureId !== undefined) {
+      const matchedIdx = filtered.findIndex(
+        (f) => (f.capture_id ?? f.id) === prevCaptureId
+      );
+      if (matchedIdx !== -1 && matchedIdx < totalCount) {
+        targetFrameIndex = matchedIdx;
+      } else if (prevIndex !== null && prevIndex >= 0) {
+        targetFrameIndex = Math.min(prevIndex, totalCount - 1);
+      }
+    } else if (prevIndex !== null && prevIndex >= 0) {
+      targetFrameIndex = Math.min(prevIndex, totalCount - 1);
+    }
+  }
+
+  const loadPromises = new Map();
+  function loadOne(idx) {
+    if (thisLoadId !== currentLoadId) return Promise.resolve(null);
+    if (loadPromises.has(idx)) return loadPromises.get(idx);
+
+    const frame = filtered[idx];
+    const targetSrc = frameUrls[idx];
+    const promise = new Promise((resolve) => {
       let attempts = 0;
       function tryLoad() {
         if (thisLoadId !== currentLoadId) {
@@ -304,11 +358,17 @@ async function loadCameraFrames({ preserveSelection = false } = {}) {
         }
         const img = new Image();
         img.crossOrigin = 'anonymous';
+        img.dataset.capturedAt = frame.captured_at || '';
+        img.dataset.areaDisplay = frame.area_display || '—';
+        img.dataset.targetSrc = targetSrc;
         img.onload = () => {
-          img.dataset.capturedAt = frame.captured_at || '';
-          img.dataset.areaDisplay = frame.area_display || '—';
           const finalize = () => {
-            decodedFrameSrcs.add(img.src);
+            if (thisLoadId !== currentLoadId) {
+              resolve(null);
+              return;
+            }
+            img.dataset.loaded = 'true';
+            decodedFrameSrcs.add(img.src || targetSrc);
             images[idx] = img;
             resolve(img);
           };
@@ -323,72 +383,57 @@ async function loadCameraFrames({ preserveSelection = false } = {}) {
           if (attempts < 2) {
             setTimeout(tryLoad, 300);
           } else {
-            // Если повтор не удался, помечаем как битый
             img.dataset.broken = 'true';
-            img.dataset.capturedAt = frame.captured_at || '';
-            img.dataset.areaDisplay = frame.area_display || '—';
+            img.dataset.loaded = 'false';
             images[idx] = img;
             resolve(img);
           }
         };
-        const sep = url.includes('?') ? '&' : '?';
-        img.src = url ? `${url}${sep}t=${galleryCacheBuster}` : '';
+        img.src = targetSrc;
       }
       tryLoad();
     });
+    loadPromises.set(idx, promise);
+    return promise;
   }
 
+  // 1. Загружаем и показываем целевой кадр первым
+  await loadOne(targetFrameIndex);
+  if (thisLoadId !== currentLoadId) return;
+
+  currentFrameIndex = targetFrameIndex;
+  await renderCurrentFrame();
+  if (thisLoadId !== currentLoadId) return;
+  setControlsDisabled(false);
+  updatePlaybackUi();
+  updateRelabelUi();
+
+  // 2. Остальные кадры догружаем в фоне (до 6 параллельно), начиная с индекса 0 для Play
+  const queue = [];
+  for (let i = 0; i < totalCount; i++) {
+    if (i !== targetFrameIndex) queue.push(i);
+  }
+  const concurrency = 6;
+  let cursor = 0;
+
   async function worker() {
-    while (cursor < filtered.length) {
+    while (cursor < queue.length) {
       if (thisLoadId !== currentLoadId) break;
-      const idx = cursor++;
+      const idx = queue[cursor++];
       await loadOne(idx);
     }
   }
 
   const workers = [];
-  for (let w = 0; w < Math.min(concurrency, filtered.length); w++) {
+  for (let w = 0; w < Math.min(concurrency, queue.length); w++) {
     workers.push(worker());
   }
-  await Promise.all(workers);
-
-  if (thisLoadId !== currentLoadId) return;
-
-  loadedImages = images.filter((img) => img !== null);
-
-  // Инициализация длительности и FPS (~15 fps)
-  const totalCount = loadedImages.length;
-  const durInput = document.getElementById('gallery-duration-input');
-  if (durInput) {
-    durInput.min = '1';
-    durInput.step = '1';
-    const recommendedSec = Math.max(1, Math.round(totalCount / 15));
-    durInput.value = String(recommendedSec);
-  }
-  updateFpsAndWarnings(totalCount);
-
-  // Открываем последний кадр на паузе (или сохраняем выбранный при переключении слоя)
-  let targetFrameIndex = Math.max(0, loadedImages.length - 1);
-  if (preserveSelection && loadedImages.length > 0) {
-    if (prevCaptureId !== null && prevCaptureId !== undefined) {
-      const matchedIdx = filtered.findIndex(
-        (f) => (f.capture_id ?? f.id) === prevCaptureId
-      );
-      if (matchedIdx !== -1 && matchedIdx < loadedImages.length) {
-        targetFrameIndex = matchedIdx;
-      } else if (prevIndex !== null && prevIndex >= 0) {
-        targetFrameIndex = Math.min(prevIndex, loadedImages.length - 1);
-      }
-    } else if (prevIndex !== null && prevIndex >= 0) {
-      targetFrameIndex = Math.min(prevIndex, loadedImages.length - 1);
+  const bgPromise = Promise.all(workers).then(() => {
+    if (thisLoadId === currentLoadId && framesLoadPromise === bgPromise) {
+      framesLoadPromise = null;
     }
-  }
-  currentFrameIndex = targetFrameIndex;
-  setControlsDisabled(false);
-  preloadFrameWindow(0, PRELOAD_WINDOW_AHEAD);
-  await renderCurrentFrame();
-  updatePlaybackUi();
-  updateRelabelUi();
+  });
+  framesLoadPromise = bgPromise;
 }
 
 function showLoadingPlaceholder() {
@@ -478,7 +523,7 @@ function waitForImageReady(imgEl, srcUrl) {
         resolve(true);
       }
     };
-    if (imgEl.src === srcUrl && imgEl.complete) {
+    if ((imgEl.src === srcUrl || imgEl.getAttribute('src') === srcUrl) && imgEl.complete) {
       if (imgEl.naturalWidth > 0) {
         finish();
       } else {
@@ -537,14 +582,19 @@ function ensureDoubleBufferImgs(box) {
   ) {
     return { front: galleryFrontImg, back: galleryBackImg };
   }
-  box.innerHTML = '';
+  const hasPlaceholder = box.querySelector('.snap-loading-placeholder') !== null;
+  if (!hasPlaceholder) {
+    box.innerHTML = '';
+  }
   const front = document.createElement('img');
-  front.className = 'gallery-main-img';
+  front.className = 'gallery-main-img gallery-buffer-hidden';
   front.alt = '';
+  front.crossOrigin = 'anonymous';
 
   const back = document.createElement('img');
   back.className = 'gallery-main-img gallery-buffer-hidden';
   back.alt = '';
+  back.crossOrigin = 'anonymous';
 
   box.appendChild(front);
   box.appendChild(back);
@@ -599,7 +649,8 @@ async function renderCurrentFrame() {
 
   const { front, back } = ensureDoubleBufferImgs(box);
   back.alt = `Кадр ${frameIdx + 1}`;
-  const ok = await waitForImageReady(back, img.src);
+  const srcUrl = img.dataset.targetSrc || img.src;
+  const ok = await waitForImageReady(back, srcUrl);
   if (reqId !== renderRequestId || !currentUnit) return;
 
   if (!ok) {
@@ -609,7 +660,8 @@ async function renderCurrentFrame() {
     return;
   }
 
-  decodedFrameSrcs.add(img.src);
+  box.querySelectorAll('.snap-loading-placeholder').forEach((el) => el.remove());
+  decodedFrameSrcs.add(back.src || srcUrl);
   back.classList.remove('gallery-buffer-hidden');
   front.classList.add('gallery-buffer-hidden');
   galleryFrontImg = back;
@@ -681,24 +733,57 @@ function updatePlaybackUi() {
   }
 }
 
-function scheduleNextPlaybackTick(sessionId, frameIntervalMs) {
+function scheduleNextPlaybackTick(sessionId, playStartTime, startFrameIndex, totalDurationMs) {
   if (!isPlaying || sessionId !== playbackSessionId) return;
+  const lastIndex = loadedImages.length - 1;
+  const remainingFrames = lastIndex - startFrameIndex;
+  if (remainingFrames <= 0) {
+    pausePlayback();
+    return;
+  }
+  const frameIntervalMs = totalDurationMs / remainingFrames;
+  const nextSequential = currentFrameIndex + 1;
+  const targetElapsed = (nextSequential - startFrameIndex) * frameIntervalMs;
+  const delay = Math.max(0, playStartTime + targetElapsed - performance.now());
+
   playTimer = setTimeout(async () => {
     playTimer = null;
     if (!isPlaying || sessionId !== playbackSessionId) return;
-    if (currentFrameIndex < loadedImages.length - 1) {
-      const tickStarted = Date.now();
-      currentFrameIndex++;
-      await renderCurrentFrame();
-      if (!isPlaying || sessionId !== playbackSessionId) return;
-      const elapsed = Date.now() - tickStarted;
-      const nextDelay = Math.max(0, frameIntervalMs - elapsed);
-      scheduleNextPlaybackTick(sessionId, nextDelay);
+    if (currentFrameIndex >= lastIndex) {
+      pausePlayback();
+      return;
+    }
+
+    const elapsedNow = performance.now() - playStartTime;
+    const nextIdx = currentFrameIndex + 1;
+    const nextImg = loadedImages[nextIdx];
+    const desiredIndex =
+      nextImg && nextImg.dataset.loaded !== 'true'
+        ? nextIdx
+        : Math.min(
+            lastIndex,
+            Math.max(nextIdx, startFrameIndex + Math.floor((elapsedNow + 2) / frameIntervalMs))
+          );
+
+    const targetImg = loadedImages[desiredIndex];
+    const wasLoaded = Boolean(targetImg && targetImg.dataset.loaded === 'true');
+    const renderStarted = performance.now();
+
+    currentFrameIndex = desiredIndex;
+    await renderCurrentFrame();
+    if (!isPlaying || sessionId !== playbackSessionId) return;
+
+    const adjustedStart = wasLoaded
+      ? playStartTime
+      : playStartTime + (performance.now() - renderStarted);
+
+    if (currentFrameIndex < lastIndex) {
+      scheduleNextPlaybackTick(sessionId, adjustedStart, startFrameIndex, totalDurationMs);
     } else {
       // Завершение одного прохода до последнего кадра
       pausePlayback();
     }
-  }, frameIntervalMs);
+  }, delay);
 }
 
 function startPlayback() {
@@ -713,6 +798,7 @@ function startPlayback() {
   clearInterval(playTimer);
   playTimer = null;
   const sessionId = ++playbackSessionId;
+  const startFrameIndex = currentFrameIndex;
   isPlaying = true;
   updatePlaybackUi();
   preloadFrameWindow(currentFrameIndex, PRELOAD_WINDOW_AHEAD);
@@ -720,9 +806,17 @@ function startPlayback() {
   const durInput = document.getElementById('gallery-duration-input');
   let durationSec = parseFloat(durInput ? durInput.value : '3') || 3;
   durationSec = Math.max(1, Math.min(loadedImages.length, durationSec));
+  const totalIntervals = loadedImages.length - 1;
+  const remainingDurationMs =
+    totalIntervals > 0
+      ? durationSec * 1000 * ((totalIntervals - startFrameIndex) / totalIntervals)
+      : 0;
 
-  const frameIntervalMs = Math.max(30, Math.round((durationSec * 1000) / loadedImages.length));
-  scheduleNextPlaybackTick(sessionId, frameIntervalMs);
+  renderCurrentFrame().then(() => {
+    if (!isPlaying || sessionId !== playbackSessionId) return;
+    const playStartTime = performance.now();
+    scheduleNextPlaybackTick(sessionId, playStartTime, startFrameIndex, remainingDurationMs);
+  });
 }
 
 function pausePlayback() {
@@ -883,7 +977,6 @@ async function handleDownload() {
 
   if (btn) {
     btn.disabled = true;
-    btn.classList.add('rotating');
   }
   showTaskOverlay({
     phrase: getRandomGifPhrase(),
@@ -900,6 +993,30 @@ async function handleDownload() {
   try {
     await waitForNextPaint();
     if (abortCtrl.signal.aborted) {
+      throw new DOMException('Сборка GIF отменена', 'AbortError');
+    }
+    if (framesLoadPromise) {
+      updateTaskOverlayHint('Загрузка кадров · Нажмите на фон, чтобы прервать');
+      await new Promise((resolve, reject) => {
+        const onAbort = () => reject(new DOMException('Сборка GIF отменена', 'AbortError'));
+        if (abortCtrl.signal.aborted) {
+          onAbort();
+          return;
+        }
+        abortCtrl.signal.addEventListener('abort', onAbort, { once: true });
+        framesLoadPromise.then(
+          () => {
+            abortCtrl.signal.removeEventListener('abort', onAbort);
+            resolve();
+          },
+          () => {
+            abortCtrl.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }
+        );
+      });
+    }
+    if (!currentUnit || abortCtrl.signal.aborted) {
       throw new DOMException('Сборка GIF отменена', 'AbortError');
     }
     const durInput = document.getElementById('gallery-duration-input');
@@ -941,7 +1058,6 @@ async function handleDownload() {
     isEncodingGif = false;
     if (btn) {
       btn.disabled = false;
-      btn.classList.remove('rotating');
     }
   }
 }
