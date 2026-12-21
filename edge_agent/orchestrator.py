@@ -2281,21 +2281,70 @@ class EdgeOrchestrator:
                 ),
             )
 
+    def _should_skip_scheduled_night_capture(self, inst: Any) -> tuple[bool, str]:
+        """Возвращает (True, причина), если плановую съёмку нужно пропустить из-за ночной фазы без вспышки."""
+        if not bool(getattr(inst, "day_night_enabled", False)):
+            return False, ""
+        if self._extract_channel_pins(inst, is_flash=True):
+            return False, ""
+
+        from shared.light_cycle import is_day_phase
+
+        day_start = getattr(inst, "day_start", None)
+        day_end = getattr(inst, "day_end", None)
+        is_night = False
+        window_desc = ""
+        if day_start and day_end:
+            try:
+                is_night = not is_day_phase(
+                    str(day_start), str(day_end), now_time=datetime.now().time()
+                )
+                window_desc = f" (свет {day_start}–{day_end})"
+            except (TypeError, ValueError):
+                is_night = getattr(inst, "day_night_phase", None) == "night"
+        else:
+            is_night = getattr(inst, "day_night_phase", None) == "night"
+
+        if not is_night:
+            return False, ""
+        return (
+            True,
+            f"Пропуск плановой съёмки установки #{inst.id}: ночная фаза{window_desc}, вспышка не настроена",
+        )
+
     def trigger_scheduled_capture(self) -> str | None:
         """Запускает разовую плановую автосъемку по всем активным установкам."""
         if not self.active_installations:
             logger.debug("Нет активных установок для плановой съемки")
             return None
 
+        insts_to_capture: list[Any] = []
+        skipped_night = 0
+        for inst in self.active_installations:
+            skip_night, skip_reason = self._should_skip_scheduled_night_capture(inst)
+            if skip_night:
+                skipped_night += 1
+                logger.info(skip_reason)
+                continue
+            insts_to_capture.append(inst)
+
+        if not insts_to_capture:
+            debug_log = (
+                f"Scheduled capture skipped (night phase, {skipped_night} installations)"
+            )
+            self.last_scheduled_debug_log_line = debug_log
+            return debug_log
+
         logger.info(
-            f"Старт плановой автосъемки для {len(self.active_installations)} установок"
+            f"Старт плановой автосъемки для {len(insts_to_capture)} установок"
+            + (f" (пропущено ночью: {skipped_night})" if skipped_night else "")
         )
         self.is_scheduled_capture_running.set()
         self.hardware.acquire_lock(blocking=True)
         total_captured = 0
 
         try:
-            for inst in self.active_installations:
+            for inst in insts_to_capture:
                 inst_delay = self._get_inst_capture_delay(inst)
                 for cam_hw_id in inst.camera_hardware_ids:
                     try:
@@ -2324,8 +2373,9 @@ class EdgeOrchestrator:
             debug_lines.append(
                 f"[TEST_INTERVAL={self.config.test_capture_interval_sec}s]"
             )
+        suffix = f", skipped_night={skipped_night}" if skipped_night else ""
         debug_lines.append(
-            f"Scheduled capture completed for {len(self.active_installations)} installations ({total_captured} frames)"
+            f"Scheduled capture completed for {len(insts_to_capture)} installations ({total_captured} frames{suffix})"
         )
         debug_log = " ".join(debug_lines)
         self.last_scheduled_debug_log_line = debug_log

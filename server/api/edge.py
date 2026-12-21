@@ -237,6 +237,24 @@ def edge_heartbeat(
             global_day_night=global_day_night,
             now_time=local_now_time,
         )
+        eff_dn_enabled = bool(
+            light_snap["global_day_night_enabled"] or light_snap["day_night_enabled"]
+        )
+        eff_day_start = (
+            light_snap["global_day_start"]
+            if light_snap["global_day_night_enabled"]
+            else light_snap["day_start"]
+        )
+        eff_day_end = (
+            light_snap["global_day_end"]
+            if light_snap["global_day_night_enabled"]
+            else light_snap["day_end"]
+        )
+        eff_dn_phase = (
+            light_snap["global_day_night_phase"]
+            if light_snap["global_day_night_enabled"]
+            else light_snap["day_night_phase"]
+        )
         active_inst_data.append(
             HeartbeatActiveInstallation(
                 id=inst.id,
@@ -261,6 +279,10 @@ def edge_heartbeat(
                 ),
                 light_state=light_snap["light_state"],
                 flash_state=light_snap["flash_state"],
+                day_night_enabled=eff_dn_enabled,
+                day_start=eff_day_start,
+                day_end=eff_day_end,
+                day_night_phase=eff_dn_phase,
             )
         )
 

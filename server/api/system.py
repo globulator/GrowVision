@@ -19,10 +19,15 @@ from server.api.deps import (
 from server.core.bot_info import get_telegram_bot_username
 from server.core.cv_calibration_service import get_cv_weights_status, reset_cv_weights
 from server.core.db_maintenance import (
+    DEFAULT_DARK_BRIGHTNESS_THRESHOLD,
+    CleanupScheduleMode,
     MaintenanceAction,
+    cleanup_captures,
     get_db_status_payload,
+    preview_cleanup_captures,
     run_db_maintenance,
 )
+from shared.light_cycle import DEFAULT_DAY_END, DEFAULT_DAY_START
 from server.core.system_status import is_rpi_online
 from server.db.models import Camera, SystemSetting, User
 from shared.version import get_app_version
@@ -50,6 +55,25 @@ class DbMaintenanceRequest(BaseModel):
 
     action: MaintenanceAction
     confirm: bool = Field(..., strict=True)
+
+
+class CaptureCleanupRequest(BaseModel):
+    """Тело запроса предпросмотра/удаления ночных и тёмных кадров."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    installation_id: int | None = Field(default=None, ge=1)
+    filter_night: bool = Field(default=True, strict=True)
+    schedule_mode: CleanupScheduleMode = "auto"
+    day_start: str = DEFAULT_DAY_START
+    day_end: str = DEFAULT_DAY_END
+    filter_dark: bool = Field(default=False, strict=True)
+    brightness_threshold: float = Field(
+        default=DEFAULT_DARK_BRIGHTNESS_THRESHOLD, ge=1.0, le=200.0
+    )
+    include_manual: bool = Field(default=False, strict=True)
+    capture_ids: list[int] | None = None
+    confirm: bool = Field(default=False, strict=True)
 
 
 @router.get("/api/version", response_model=dict[str, Any])
@@ -384,6 +408,52 @@ def post_system_db_maintenance(
         db=db,
         action=body.action,
         current_user_id=current_user.id,
+    )
+
+
+@router.post("/api/system/db/cleanup/preview", response_model=dict[str, Any])
+def post_system_db_cleanup_preview(
+    body: CaptureCleanupRequest,
+    current_user: Annotated[User, Depends(require_role("developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """POST /api/system/db/cleanup/preview (Developer): предпросмотр очистки ночных/тёмных кадров."""
+    return preview_cleanup_captures(
+        db,
+        installation_id=body.installation_id,
+        filter_night=body.filter_night,
+        schedule_mode=body.schedule_mode,
+        day_start=body.day_start,
+        day_end=body.day_end,
+        filter_dark=body.filter_dark,
+        brightness_threshold=body.brightness_threshold,
+        include_manual=body.include_manual,
+    )
+
+
+@router.post("/api/system/db/cleanup", response_model=dict[str, Any])
+def post_system_db_cleanup(
+    body: CaptureCleanupRequest,
+    current_user: Annotated[User, Depends(require_role("developer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    """POST /api/system/db/cleanup (Developer): удаление ночных/тёмных кадров с автобэкапом SQLite."""
+    if not body.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Необходимо подтверждение операции (confirm=true)",
+        )
+    return cleanup_captures(
+        db,
+        installation_id=body.installation_id,
+        filter_night=body.filter_night,
+        schedule_mode=body.schedule_mode,
+        day_start=body.day_start,
+        day_end=body.day_end,
+        filter_dark=body.filter_dark,
+        brightness_threshold=body.brightness_threshold,
+        include_manual=body.include_manual,
+        capture_ids=body.capture_ids,
     )
 
 

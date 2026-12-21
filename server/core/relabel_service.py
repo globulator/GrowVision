@@ -341,6 +341,211 @@ def _run_vision_relabel(
     )
 
 
+def _run_batch_vision_relabel(
+    items: list[dict[str, Any]],
+    *,
+    weights_state: dict[str, Any],
+) -> list[dict[str, Any]] | None:
+    """Пакетный пересчёт ArUco/аннотации одним экземпляром VisionPipeline (in-process или relabel_batch_cli)."""
+    if not items:
+        return []
+
+    # 1. Пробуем in-process (если cv2 установлен в текущем venv)
+    try:
+        from edge_agent.vision.pipeline import VisionPipeline
+
+        pipeline = VisionPipeline(
+            mock_mode=False,
+            weights_path=None,
+            cv_weights=weights_state,
+        )
+        results: list[dict[str, Any]] = []
+        for item in items:
+            try:
+                ann_bytes, aruco_area, measurements, _ = pipeline.relabel_capture(
+                    Path(item["raw_path"]),
+                    plant_count=None,
+                    area_direction=None,
+                    area_value=None,
+                    weights_state=weights_state,
+                    feedback_already_applied=True,
+                    inst_name=item.get("inst_name"),
+                    culture_name=item.get("culture_name"),
+                    camera_name=item.get("camera_name"),
+                    captured_at=item.get("captured_at"),
+                    aruco_size_mm=item.get("aruco_size_mm"),
+                    segmentation_mode=str(item.get("segmentation_mode") or "auto"),
+                    persist=False,
+                )
+                dest = Path(item["out_path"])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(ann_bytes)
+                results.append(
+                    {
+                        "capture_id": item["capture_id"],
+                        "ok": True,
+                        "out_path": str(dest),
+                        "aruco_area_px": aruco_area,
+                        "measurements": [_measurement_to_dict(m) for m in measurements],
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                results.append(
+                    {
+                        "capture_id": item["capture_id"],
+                        "ok": False,
+                        "error": str(exc),
+                    }
+                )
+        return results
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2. Fallback: edge_agent/.venv/bin/python -m edge_agent.vision.relabel_batch_cli
+    batch_cli = REPO_ROOT / "edge_agent" / "vision" / "relabel_batch_cli.py"
+    if not EDGE_VENV_PYTHON.is_file() or not batch_cli.is_file():
+        return None
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp_dir_str:
+            payload_path = Path(tmp_dir_str) / "batch.json"
+            payload_path.write_text(
+                json.dumps(
+                    {"items": items, "weights_state": weights_state},
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            timeout_sec = min(300, max(60, 10 * len(items)))
+            proc = subprocess.run(
+                [
+                    str(EDGE_VENV_PYTHON),
+                    "-m",
+                    "edge_agent.vision.relabel_batch_cli",
+                    "--payload-json",
+                    str(payload_path),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+            )
+            if proc.returncode != 0:
+                logger.warning(
+                    "relabel_batch_cli завершился с кодом %s: %s",
+                    proc.returncode,
+                    proc.stderr.strip(),
+                )
+                return None
+            stdout_txt = proc.stdout.strip()
+            if not stdout_txt:
+                return None
+            parsed = json.loads(stdout_txt.splitlines()[-1])
+            if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+                return parsed["results"]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Ошибка запуска edge_agent.vision.relabel_batch_cli: %s", exc)
+    return None
+
+
+def _clear_metric_fields(measurements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Сбрасывает метрические поля (мм/см²) у списка замеров."""
+    out: list[dict[str, Any]] = []
+    for item in measurements:
+        copy_item = dict(item)
+        copy_item["width_mm"] = None
+        copy_item["height_mm"] = None
+        copy_item["area_cm2"] = None
+        out.append(copy_item)
+    return out
+
+
+def _build_capture_relabel_summary(
+    cap: Capture,
+    inst: Installation,
+    media_dir: Path,
+) -> dict[str, Any]:
+    """Формирует компактную сводку параметров кадра после переразметки/пересчёта ArUco."""
+    measurements = list(cap.plant_measurements or [])
+    plants_count = len(measurements)
+    total_area_px = round(sum(float(m.area_px) for m in measurements), 1)
+    avg_area_px = round(total_area_px / plants_count, 1) if plants_count > 0 else 0.0
+
+    has_aruco_marker = cap.aruco_area_px is not None and float(cap.aruco_area_px) > 0
+    has_persp_cm2 = plants_count > 0 and all(
+        m.area_cm2 is not None for m in measurements
+    )
+    has_ratio_cal = inst.aruco_size_mm is not None and float(inst.aruco_size_mm) > 0
+    has_aruco = bool(has_aruco_marker and (has_persp_cm2 or has_ratio_cal))
+
+    total_area_cm2: float | None = None
+    avg_area_cm2: float | None = None
+    if has_aruco:
+        if plants_count == 0:
+            total_area_cm2 = 0.0
+            avg_area_cm2 = 0.0
+        elif has_persp_cm2:
+            total_area_cm2 = round(
+                sum(float(m.area_cm2) for m in measurements if m.area_cm2 is not None),
+                2,
+            )
+            avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
+        else:
+            scale = (float(inst.aruco_size_mm) / 10.0) ** 2
+            total_area_cm2 = round(total_area_px * scale / float(cap.aruco_area_px), 2)
+            avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
+
+    area_display = calculate_capture_area_display(
+        measurements,
+        cap.aruco_area_px,
+        inst.aruco_size_mm,
+    )
+    return {
+        "capture_id": cap.id,
+        "installation_id": cap.installation_id,
+        "camera_id": cap.camera_id,
+        "captured_at": format_utc_z(cap.captured_at),
+        "raw_url": f"/{resolve_capture_display_rel_path(cap.raw_image_path, media_dir)}",
+        "annotated_url": f"/{cap.annotated_image_path}",
+        "aruco_area_px": (
+            float(cap.aruco_area_px) if cap.aruco_area_px is not None else None
+        ),
+        "aruco_size_mm": (
+            float(inst.aruco_size_mm) if inst.aruco_size_mm is not None else None
+        ),
+        "plants_count": plants_count,
+        "total_area_px": total_area_px,
+        "avg_area_px": avg_area_px,
+        "total_area_cm2": total_area_cm2,
+        "avg_area_cm2": avg_area_cm2,
+        "area_display": area_display,
+    }
+
+
+def _apply_measurements_to_capture(
+    db: Session,
+    cap: Capture,
+    final_measurements: list[dict[str, Any]],
+) -> None:
+    """Полностью заменяет замеры кадра в БД."""
+    cap.plant_measurements.clear()
+    db.flush()
+    for item in final_measurements:
+        cap.plant_measurements.append(
+            PlantMeasurement(
+                capture_id=cap.id,
+                plant_index=item["plant_index"],
+                area_px=item["area_px"],
+                width_px=item["width_px"],
+                height_px=item["height_px"],
+                width_mm=item["width_mm"],
+                height_mm=item["height_mm"],
+                area_cm2=item["area_cm2"],
+            )
+        )
+
+
 def _draw_bottom_hud(
     draw: ImageDraw.ImageDraw,
     w: int,
@@ -769,8 +974,10 @@ def relabel_capture(
     plant_count: int | None = None,
     area_direction: str | None = None,
     area_value: float | None = None,
+    aruco_action: str | None = None,
+    apply_to_installation: bool = False,
 ) -> dict[str, Any]:
-    """Переразмечает существующий кадр, обновляет веса CV и замеры в БД."""
+    """Переразмечает кадр, корректирует веса CV и/или пересчитывает/сбрасывает ArUco-маркер."""
     cap = db.query(Capture).filter(Capture.id == capture_id).first()
     if not cap:
         raise HTTPException(
@@ -819,67 +1026,103 @@ def relabel_capture(
     detected_count = len(existing_measurements)
     detected_area_px = sum(float(m.area_px) for m in existing_measurements)
 
-    current_weights_state = get_cv_weights_state(db)
-    new_weights_state = apply_relabel_feedback(
-        current_weights_state,
-        detected_count=detected_count,
-        detected_area_px=detected_area_px,
-        plant_count=plant_count,
-        area_direction=area_direction,
-        area_value=area_value,
-        capture_id=cap.id,
+    has_plant_feedback = (
+        plant_count is not None
+        or area_direction is not None
+        or area_value is not None
     )
+    current_weights_state = get_cv_weights_state(db)
+    if has_plant_feedback:
+        new_weights_state = apply_relabel_feedback(
+            current_weights_state,
+            detected_count=detected_count,
+            detected_area_px=detected_area_px,
+            plant_count=plant_count,
+            area_direction=area_direction,
+            area_value=area_value,
+            capture_id=cap.id,
+        )
+    else:
+        new_weights_state = current_weights_state
 
-    seg_mode = "auto"
-    if cap.camera is not None:
+    def _get_seg_mode(target_cap: Capture) -> str:
+        if target_cap.camera is None:
+            return "auto"
         seg_setting = (
             db.query(SystemSetting)
-            .filter(SystemSetting.key == f"camera_seg_mode_{cap.camera.hardware_id}")
+            .filter(
+                SystemSetting.key == f"camera_seg_mode_{target_cap.camera.hardware_id}"
+            )
             .first()
         )
-        if seg_setting and seg_setting.value:
-            seg_mode = seg_setting.value
+        return seg_setting.value if seg_setting and seg_setting.value else "auto"
 
+    seg_mode = _get_seg_mode(cap)
     cam_name = cap.camera.auto_name if cap.camera else None
     captured_at_str = format_utc_z(cap.captured_at)
 
-    vision_res = _run_vision_relabel(
-        raw_path=src_for_vision,
-        weights_state=new_weights_state,
-        plant_count=plant_count,
-        area_direction=area_direction,
-        area_value=area_value,
-        aruco_size_mm=inst.aruco_size_mm,
-        inst_name=inst.name,
-        culture_name=inst.culture_name,
-        camera_name=cam_name,
-        captured_at=captured_at_str,
-        segmentation_mode=seg_mode,
-    )
-    if len(vision_res) == 4:
-        annotated_bytes, cv_measurements, cv_aruco_area_px, cv_weights_state = (
-            vision_res
+    annotated_bytes: bytes | None = None
+    cv_measurements: list[dict[str, Any]] | None = None
+    cv_aruco_area_px: float | None = None
+    cv_weights_state: dict[str, Any] | None = None
+    need_vision = has_plant_feedback or aruco_action == "redetect"
+
+    if need_vision:
+        vision_res = _run_vision_relabel(
+            raw_path=src_for_vision,
+            weights_state=new_weights_state,
+            plant_count=plant_count,
+            area_direction=area_direction,
+            area_value=area_value,
+            aruco_size_mm=inst.aruco_size_mm,
+            inst_name=inst.name,
+            culture_name=inst.culture_name,
+            camera_name=cam_name,
+            captured_at=captured_at_str,
+            segmentation_mode=seg_mode,
+        )
+        if len(vision_res) == 4:
+            annotated_bytes, cv_measurements, cv_aruco_area_px, cv_weights_state = (
+                vision_res
+            )
+        else:
+            annotated_bytes, cv_measurements, cv_aruco_area_px = vision_res
+            cv_weights_state = None
+
+        if aruco_action == "redetect" and not has_plant_feedback and annotated_bytes is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Детектор ArUco (OpenCV / edge_agent) недоступен на сервере",
+            )
+
+    if has_plant_feedback:
+        final_weights_state = (
+            cv_weights_state
+            if isinstance(cv_weights_state, dict)
+            else new_weights_state
+        )
+        saved_state = save_cv_weights_state(db, final_weights_state)
+        db.add(
+            EdgeCommand(
+                command_type="SYNC_CV_WEIGHTS",
+                installation_id=None,
+                is_global=True,
+                payload=json.dumps(saved_state, ensure_ascii=False),
+                status="pending",
+            )
         )
     else:
-        annotated_bytes, cv_measurements, cv_aruco_area_px = vision_res
-        cv_weights_state = None
+        saved_state = current_weights_state
 
-    final_weights_state = (
-        cv_weights_state if isinstance(cv_weights_state, dict) else new_weights_state
-    )
-    saved_state = save_cv_weights_state(db, final_weights_state)
-
-    db.add(
-        EdgeCommand(
-            command_type="SYNC_CV_WEIGHTS",
-            installation_id=None,
-            is_global=True,
-            payload=json.dumps(saved_state, ensure_ascii=False),
-            status="pending",
+    if aruco_action == "clear":
+        cap.aruco_area_px = None
+    elif aruco_action == "redetect":
+        cap.aruco_area_px = (
+            float(cv_aruco_area_px)
+            if cv_aruco_area_px is not None and float(cv_aruco_area_px) > 0
+            else None
         )
-    )
-
-    if (
+    elif (
         cv_aruco_area_px is not None
         and cv_aruco_area_px > 0
         and cap.aruco_area_px is None
@@ -887,8 +1130,15 @@ def relabel_capture(
         cap.aruco_area_px = cv_aruco_area_px
 
     effective_aruco_area = cap.aruco_area_px
-    use_cv_base = cv_measurements is not None and (
-        len(cv_measurements) > 0 or not existing_measurements or plant_count == 0
+    use_cv_base = (
+        need_vision
+        and cv_measurements is not None
+        and (
+            len(cv_measurements) > 0
+            or not existing_measurements
+            or plant_count == 0
+            or aruco_action == "redetect"
+        )
     )
     from_cv = use_cv_base
     base_list = (
@@ -906,19 +1156,30 @@ def relabel_capture(
         aruco_area_px=effective_aruco_area,
         aruco_size_mm=inst.aruco_size_mm,
     )
+    if effective_aruco_area is None:
+        final_measurements = _clear_metric_fields(final_measurements)
 
     if annotated_bytes is None:
-        annotated_bytes = _render_pil_fallback_annotation(
-            src_for_vision,
-            final_measurements,
-            aruco_area_px=effective_aruco_area,
-            aruco_size_mm=inst.aruco_size_mm,
-            inst_name=inst.name,
-            culture_name=inst.culture_name,
-            camera_name=cam_name,
-            captured_at=captured_at_str,
-        )
-    elif _needs_hud_resync(
+        if aruco_action == "clear" and not has_plant_feedback and ann_abs.is_file():
+            annotated_bytes = _sync_annotated_hud(
+                ann_abs.read_bytes(),
+                src_for_vision,
+                final_measurements,
+                aruco_area_px=None,
+                aruco_size_mm=inst.aruco_size_mm,
+            )
+        else:
+            annotated_bytes = _render_pil_fallback_annotation(
+                src_for_vision,
+                final_measurements,
+                aruco_area_px=effective_aruco_area,
+                aruco_size_mm=inst.aruco_size_mm,
+                inst_name=inst.name,
+                culture_name=inst.culture_name,
+                camera_name=cam_name,
+                captured_at=captured_at_str,
+            )
+    elif aruco_action == "clear" or _needs_hud_resync(
         cv_measurements=cv_measurements,
         final_measurements=final_measurements,
         aruco_area_px=effective_aruco_area,
@@ -934,74 +1195,162 @@ def relabel_capture(
 
     ann_abs.parent.mkdir(parents=True, exist_ok=True)
     ann_abs.write_bytes(annotated_bytes)
+    _apply_measurements_to_capture(db, cap, final_measurements)
 
-    cap.plant_measurements.clear()
-    db.flush()
-    for item in final_measurements:
-        cap.plant_measurements.append(
-            PlantMeasurement(
-                capture_id=cap.id,
-                plant_index=item["plant_index"],
-                area_px=item["area_px"],
-                width_px=item["width_px"],
-                height_px=item["height_px"],
-                width_mm=item["width_mm"],
-                height_mm=item["height_mm"],
-                area_cm2=item["area_cm2"],
-            )
+    updated_caps: list[Capture] = [cap]
+    batch_skipped_count = 0
+    batch_aruco_found_count = 1 if cap.aruco_area_px is not None else 0
+
+    if apply_to_installation and aruco_action in ("redetect", "clear"):
+        other_caps = (
+            db.query(Capture)
+            .filter(Capture.installation_id == inst.id, Capture.id != cap.id)
+            .order_by(Capture.captured_at.asc(), Capture.id.asc())
+            .all()
         )
+        if aruco_action == "clear":
+            for other in other_caps:
+                if not other.raw_image_path:
+                    batch_skipped_count += 1
+                    continue
+                other_raw = resolve_media_abs_path(other.raw_image_path, media_dir)
+                if not other_raw.is_file():
+                    batch_skipped_count += 1
+                    continue
+                other_disp_rel = resolve_capture_display_rel_path(
+                    other.raw_image_path, media_dir
+                )
+                other_disp = resolve_media_abs_path(other_disp_rel, media_dir)
+                other_src = other_disp if other_disp.is_file() else other_raw
+                other_ann_rel = (
+                    other.annotated_image_path
+                    or f"media/{other.installation_id}/ann_{other.id}.jpg"
+                )
+                other_ann = resolve_media_abs_path(other_ann_rel, media_dir)
+                other.annotated_image_path = other_ann_rel
+                other.aruco_area_px = None
+                other_meas = _clear_metric_fields(
+                    [
+                        _measurement_to_dict(m)
+                        for m in sorted(
+                            other.plant_measurements or [], key=lambda m: m.plant_index
+                        )
+                    ]
+                )
+                if other_ann.is_file():
+                    other_ann_bytes = _sync_annotated_hud(
+                        other_ann.read_bytes(),
+                        other_src,
+                        other_meas,
+                        aruco_area_px=None,
+                        aruco_size_mm=inst.aruco_size_mm,
+                    )
+                else:
+                    other_ann_bytes = _render_pil_fallback_annotation(
+                        other_src,
+                        other_meas,
+                        aruco_area_px=None,
+                        aruco_size_mm=inst.aruco_size_mm,
+                        inst_name=inst.name,
+                        culture_name=inst.culture_name,
+                        camera_name=other.camera.auto_name if other.camera else None,
+                        captured_at=format_utc_z(other.captured_at),
+                    )
+                other_ann.parent.mkdir(parents=True, exist_ok=True)
+                other_ann.write_bytes(other_ann_bytes)
+                _apply_measurements_to_capture(db, other, other_meas)
+                updated_caps.append(other)
+        else:
+            batch_items: list[dict[str, Any]] = []
+            cap_by_id: dict[int, tuple[Capture, Path]] = {}
+            for other in other_caps:
+                if not other.raw_image_path:
+                    batch_skipped_count += 1
+                    continue
+                other_raw = resolve_media_abs_path(other.raw_image_path, media_dir)
+                if not other_raw.is_file():
+                    batch_skipped_count += 1
+                    continue
+                other_disp_rel = resolve_capture_display_rel_path(
+                    other.raw_image_path, media_dir
+                )
+                other_disp = resolve_media_abs_path(other_disp_rel, media_dir)
+                other_src = other_disp if other_disp.is_file() else other_raw
+                other_ann_rel = (
+                    other.annotated_image_path
+                    or f"media/{other.installation_id}/ann_{other.id}.jpg"
+                )
+                other_ann = resolve_media_abs_path(other_ann_rel, media_dir)
+                other.annotated_image_path = other_ann_rel
+                batch_items.append(
+                    {
+                        "capture_id": other.id,
+                        "raw_path": str(other_src),
+                        "out_path": str(other_ann),
+                        "aruco_size_mm": inst.aruco_size_mm,
+                        "inst_name": inst.name,
+                        "culture_name": inst.culture_name,
+                        "camera_name": other.camera.auto_name if other.camera else None,
+                        "captured_at": format_utc_z(other.captured_at),
+                        "segmentation_mode": _get_seg_mode(other),
+                    }
+                )
+                cap_by_id[other.id] = (other, other_src)
+
+            if batch_items:
+                batch_results = _run_batch_vision_relabel(
+                    batch_items, weights_state=saved_state
+                )
+                if batch_results is None:
+                    batch_skipped_count += len(batch_items)
+                else:
+                    for bres in batch_results:
+                        b_id = bres.get("capture_id")
+                        pair = cap_by_id.get(b_id) if isinstance(b_id, int) else None
+                        if pair is None or not bres.get("ok"):
+                            batch_skipped_count += 1
+                            continue
+                        other, other_src = pair
+                        b_aruco_raw = bres.get("aruco_area_px")
+                        other.aruco_area_px = (
+                            float(b_aruco_raw)
+                            if b_aruco_raw is not None and float(b_aruco_raw) > 0
+                            else None
+                        )
+                        if other.aruco_area_px is not None:
+                            batch_aruco_found_count += 1
+                        b_meas_raw = bres.get("measurements")
+                        if isinstance(b_meas_raw, list):
+                            other_meas = [_measurement_to_dict(m) for m in b_meas_raw]
+                        else:
+                            other_meas = [
+                                _measurement_to_dict(m)
+                                for m in sorted(
+                                    other.plant_measurements or [],
+                                    key=lambda m: m.plant_index,
+                                )
+                            ]
+                        if other.aruco_area_px is None:
+                            other_meas = _clear_metric_fields(other_meas)
+                        _apply_measurements_to_capture(db, other, other_meas)
+                        updated_caps.append(other)
 
     db.commit()
-    db.refresh(cap)
+    for c_obj in updated_caps:
+        db.refresh(c_obj)
 
-    measurements = list(cap.plant_measurements or [])
-    plants_count = len(measurements)
-    total_area_px = round(sum(float(m.area_px) for m in measurements), 1)
-    avg_area_px = round(total_area_px / plants_count, 1) if plants_count > 0 else 0.0
-
-    has_aruco_marker = cap.aruco_area_px is not None and float(cap.aruco_area_px) > 0
-    has_persp_cm2 = plants_count > 0 and all(
-        m.area_cm2 is not None for m in measurements
-    )
-    has_ratio_cal = inst.aruco_size_mm is not None and float(inst.aruco_size_mm) > 0
-    has_aruco = bool(has_aruco_marker and (has_persp_cm2 or has_ratio_cal))
-
-    total_area_cm2: float | None = None
-    avg_area_cm2: float | None = None
-    if has_aruco:
-        if plants_count == 0:
-            total_area_cm2 = 0.0
-            avg_area_cm2 = 0.0
-        elif has_persp_cm2:
-            total_area_cm2 = round(
-                sum(float(m.area_cm2) for m in measurements if m.area_cm2 is not None),
-                2,
-            )
-            avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
-        else:
-            scale = (float(inst.aruco_size_mm) / 10.0) ** 2
-            total_area_cm2 = round(total_area_px * scale / float(cap.aruco_area_px), 2)
-            avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
-
-    area_display = calculate_capture_area_display(
-        measurements,
-        cap.aruco_area_px,
-        inst.aruco_size_mm,
-    )
-
+    primary_summary = _build_capture_relabel_summary(cap, inst, media_dir)
+    updated_items = [
+        _build_capture_relabel_summary(c_obj, inst, media_dir) for c_obj in updated_caps
+    ]
     return {
         "status": "ok",
-        "capture_id": cap.id,
-        "installation_id": cap.installation_id,
-        "camera_id": cap.camera_id,
-        "captured_at": format_utc_z(cap.captured_at),
-        "raw_url": f"/{resolve_capture_display_rel_path(cap.raw_image_path, media_dir)}",
-        "annotated_url": f"/{cap.annotated_image_path}",
-        "plants_count": plants_count,
-        "total_area_px": total_area_px,
-        "avg_area_px": avg_area_px,
-        "total_area_cm2": total_area_cm2,
-        "avg_area_cm2": avg_area_cm2,
-        "area_display": area_display,
+        **primary_summary,
+        "aruco_action": aruco_action,
+        "weights_updated": has_plant_feedback,
+        "batch_updated_count": len(updated_caps),
+        "batch_skipped_count": batch_skipped_count,
+        "batch_aruco_found_count": batch_aruco_found_count,
+        "updated_items": updated_items if len(updated_items) > 1 else None,
         "cv_weights_status": build_cv_weights_status(saved_state),
     }

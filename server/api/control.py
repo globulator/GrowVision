@@ -52,6 +52,8 @@ class CaptureRelabelRequest(BaseModel):
     plant_count: int | None = Field(default=None, ge=0)
     area_direction: Literal["larger", "smaller"] | None = None
     area_value: float | None = Field(default=None, gt=0)
+    aruco_action: Literal["redetect", "clear"] | None = None
+    apply_to_installation: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def validate_feedback_present(self) -> "CaptureRelabelRequest":
@@ -59,9 +61,10 @@ class CaptureRelabelRequest(BaseModel):
             self.plant_count is None
             and self.area_direction is None
             and self.area_value is None
+            and self.aruco_action is None
         ):
             raise ValueError(
-                "Необходимо указать хотя бы одно поле: plant_count, area_direction или area_value"
+                "Необходимо указать хотя бы одно поле: plant_count, area_direction, area_value или aruco_action"
             )
         return self
 
@@ -1138,4 +1141,6 @@ def post_capture_relabel(
         plant_count=body.plant_count,
         area_direction=body.area_direction,
         area_value=body.area_value,
+        aruco_action=body.aruco_action,
+        apply_to_installation=body.apply_to_installation,
     )

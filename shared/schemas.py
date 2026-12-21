@@ -129,6 +129,10 @@ class HeartbeatActiveInstallation(BaseModel):
     camera_segmentation_modes: dict[str, SegmentationMode] = Field(default_factory=dict)
     light_state: bool = True
     flash_state: bool = False
+    day_night_enabled: bool = False
+    day_start: str | None = None
+    day_end: str | None = None
+    day_night_phase: Literal["day", "night"] | None = None
 
     @field_validator("light_pin_mode", "flash_pin_mode", mode="before")
     @classmethod
