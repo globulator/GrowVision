@@ -276,8 +276,14 @@ async function loadFooterVersion() {
     const v = await api.getVersion();
     if (v && v.server_version) {
       if (footerEl) {
-        footerEl.textContent = `GrowVision v${v.server_version}`;
+        const cleanVersion = String(v.server_version)
+          .trim()
+          .replace(/^v/i, '')
+          .replace(/-[0-9a-f]{7,40}$/i, '');
+        footerEl.textContent = `GrowVision v${cleanVersion}`;
         footerEl.classList.remove('hidden');
+        const sepEl = document.getElementById('footer-sep');
+        if (sepEl) sepEl.classList.remove('hidden');
       }
     }
     if (v && v.bot_username) {
