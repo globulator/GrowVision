@@ -1407,7 +1407,15 @@ def relabel_capture(
                             aruco_size_mm=inst.aruco_size_mm,
                         )
 
-                    if other.aruco_area_px != detected_aruco and other_ann.is_file():
+                    if other_ann.is_file() and (
+                        other.aruco_area_px != detected_aruco
+                        or _needs_hud_resync(
+                            cv_measurements=raw_meas,
+                            final_measurements=other_meas,
+                            aruco_area_px=other.aruco_area_px,
+                            aruco_size_mm=inst.aruco_size_mm,
+                        )
+                    ):
                         other_ann.write_bytes(
                             _sync_annotated_hud(
                                 other_ann.read_bytes(),
