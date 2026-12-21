@@ -113,8 +113,17 @@ def measure_contour_metrics(
             cnt_mm_2d = cnt_mm.reshape(-1, 2)
             w_mm = float(cnt_mm_2d[:, 0].max() - cnt_mm_2d[:, 0].min())
             h_mm = float(cnt_mm_2d[:, 1].max() - cnt_mm_2d[:, 1].min())
+            cand_cm2 = area_mm2 / 100.0
+            ratio_ok = True
+            if fallback_mm_per_px is not None and fallback_mm_per_px > 0 and area_px > 0:
+                ref_cm2 = area_px * (fallback_mm_per_px**2) / 100.0
+                if ref_cm2 > 0:
+                    ratio = cand_cm2 / ref_cm2
+                    if ratio > 1.8 or ratio < (1.0 / 1.8):
+                        ratio_ok = False
             if (
-                _v.np.isfinite(area_mm2)
+                ratio_ok
+                and _v.np.isfinite(area_mm2)
                 and _v.np.isfinite(w_mm)
                 and _v.np.isfinite(h_mm)
                 and w_mm < 1e5
@@ -122,8 +131,9 @@ def measure_contour_metrics(
             ):
                 width_mm = round(w_mm, 1)
                 height_mm = round(h_mm, 1)
-                area_cm2 = round(area_mm2 / 100.0, 2)
-    elif fallback_mm_per_px is not None and fallback_mm_per_px > 0:
+                area_cm2 = round(cand_cm2, 2)
+
+    if area_cm2 is None and fallback_mm_per_px is not None and fallback_mm_per_px > 0:
         width_mm = round(width_px * fallback_mm_per_px, 1)
         height_mm = round(height_px * fallback_mm_per_px, 1)
         area_cm2 = round(area_px * (fallback_mm_per_px**2) / 100.0, 2)
