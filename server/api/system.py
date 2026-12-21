@@ -24,7 +24,9 @@ from server.core.db_maintenance import (
     MaintenanceAction,
     cleanup_captures,
     get_db_status_payload,
+    get_latest_sqlite_backup,
     preview_cleanup_captures,
+    rollback_to_latest_sqlite_backup,
     run_db_maintenance,
 )
 from shared.light_cycle import DEFAULT_DAY_END, DEFAULT_DAY_START
@@ -389,7 +391,36 @@ def get_system_db_status(
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, Any]:
     """GET /api/system/db/status (Developer): статистика таблиц БД и медиафайлов."""
-    return get_db_status_payload(db)
+    data = get_db_status_payload(db)
+
+
+    data["latest_backup"] = get_latest_sqlite_backup(db)
+    return data
+
+
+@router.post("/api/system/db/rollback", response_model=dict[str, Any])
+def db_rollback_endpoint(
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_role("developer")),
+) -> dict[str, Any]:
+    try:
+        res = rollback_to_latest_sqlite_backup(db)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    return {
+        "ok": True,
+        **res,
+        "status": get_db_status_payload(db),
+        "latest_backup": get_latest_sqlite_backup(db),
+    }
 
 
 @router.post("/api/system/db/maintenance", response_model=dict[str, Any])
