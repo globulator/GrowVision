@@ -595,19 +595,46 @@ class VisionPipeline:
     def _extract_best_aruco_corner(
         corners: Any, ids: Any, dict_label: Any
     ) -> tuple[float | None, Any | None]:
-        """Выбирает ArUco-маркер с наибольшей площадью, отсеивая мелкие ложные срабатывания."""
-        if ids is not None and len(corners) > 0:
-            # Выбираем маркер с наибольшей площадью, отсеивая мелкие ложные срабатывания
-            best_corners = max(
-                (c[0] for c in corners),
-                key=lambda pts: float(_v.cv2.contourArea(pts)),
+        """Выбирает крупнейший геометрически валидный ArUco-маркер, отсеивая ложные срабатывания."""
+        if ids is None or len(corners) == 0:
+            return None, None
+
+        min_area_px = 400.0
+        min_side_px = 16.0
+        max_side_ratio = 1.8
+
+        ids_flat = _v.np.asarray(ids).reshape(-1)
+        best_area = 0.0
+        best_corners: Any | None = None
+        best_id: int | None = None
+
+        for idx, corner in enumerate(corners):
+            pts = _v.np.asarray(corner, dtype=_v.np.float32).reshape(-1, 2)
+            if pts.shape != (4, 2):
+                continue
+            if not _v.cv2.isContourConvex(pts.reshape(-1, 1, 2)):
+                continue
+            area = float(_v.cv2.contourArea(pts))
+            if area < min_area_px:
+                continue
+            sides = [
+                float(_v.np.linalg.norm(pts[(i + 1) % 4] - pts[i]))
+                for i in range(4)
+            ]
+            min_side = min(sides)
+            max_side = max(sides)
+            if min_side < min_side_px or (max_side / min_side) > max_side_ratio:
+                continue
+            if area > best_area:
+                best_area = area
+                best_corners = pts
+                best_id = int(ids_flat[idx]) if idx < len(ids_flat) else None
+
+        if best_corners is not None:
+            _v.logger.debug(
+                f"ArUco маркер ({dict_label}, id={best_id}) обнаружен, площадь: {best_area:.1f} px"
             )
-            area = float(_v.cv2.contourArea(best_corners))
-            if area >= 64.0:
-                _v.logger.debug(
-                    f"ArUco маркер ({dict_label}) обнаружен, площадь: {area:.1f} px"
-                )
-                return round(area, 1), best_corners.copy()
+            return round(best_area, 1), best_corners.copy()
         return None, None
 
     def _detect_aruco_in_gray(

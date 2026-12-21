@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import contextlib
 import importlib.util
 import inspect
@@ -443,7 +444,7 @@ def _draw_top_hud(
         )
         cur_y += line_h
     if captured_at:
-        text_time = f"Время: {captured_at}"
+        text_time = f"Время: {_format_local_timestamp(captured_at)}"
         bbox = draw.textbbox((0, 0), text_time, font=main_font, stroke_width=stroke_w)
         tw = bbox[2] - bbox[0]
         draw.text(
@@ -454,6 +455,23 @@ def _draw_top_hud(
             stroke_width=stroke_w,
             stroke_fill=rgb_dark,
         )
+
+
+def _format_local_timestamp(captured_at: str | None) -> str:
+    """Преобразует ISO-метку времени (UTC) в локальное время системы для подписи на кадре."""
+    if not captured_at:
+        return ""
+    raw = str(captured_at).strip()
+    try:
+        iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        local_dt = dt.astimezone()
+        tz_label = local_dt.tzname() or ""
+        return f"{local_dt.strftime('%Y-%m-%d %H:%M:%S')} {tz_label}".strip()
+    except ValueError:
+        return raw
 
 
 def _needs_hud_resync(
