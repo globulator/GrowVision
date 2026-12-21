@@ -8,6 +8,7 @@ let currentRole = 'guest';
 let dbModalCtrl = null;
 let onDbChangedCallback = null;
 let isBusy = false;
+let lastCleanupPreview = null;
 
 const DB_ACTIONS = {
   media_only: {
@@ -135,6 +136,174 @@ function setActionButtonsDisabled(disabled) {
   });
   const refreshBtn = document.getElementById('db-refresh-btn');
   if (refreshBtn) refreshBtn.disabled = Boolean(disabled);
+  const previewBtn = document.getElementById('db-cleanup-preview-btn');
+  if (previewBtn) previewBtn.disabled = Boolean(disabled);
+  const applyBtn = document.getElementById('db-cleanup-apply-btn');
+  if (applyBtn) {
+    applyBtn.disabled =
+      Boolean(disabled) ||
+      !lastCleanupPreview ||
+      Number(lastCleanupPreview.matched_captures || 0) <= 0;
+  }
+}
+
+function getCleanupFilterPayload() {
+  const filterNight = Boolean(document.getElementById('db-cleanup-filter-night')?.checked);
+  const scheduleMode = document.getElementById('db-cleanup-schedule-mode')?.value || 'auto';
+  const dayStart = document.getElementById('db-cleanup-day-start')?.value || '08:00';
+  const dayEnd = document.getElementById('db-cleanup-day-end')?.value || '22:00';
+  const filterDark = Boolean(document.getElementById('db-cleanup-filter-dark')?.checked);
+  const brightnessRaw = Number(document.getElementById('db-cleanup-brightness')?.value || 25);
+  const keepManual = Boolean(document.getElementById('db-cleanup-keep-manual')?.checked);
+  return {
+    filter_night: filterNight,
+    schedule_mode: scheduleMode,
+    day_start: dayStart,
+    day_end: dayEnd,
+    filter_dark: filterDark,
+    brightness_threshold: Number.isFinite(brightnessRaw)
+      ? Math.min(200, Math.max(1, brightnessRaw))
+      : 25,
+    include_manual: !keepManual,
+  };
+}
+
+function syncCleanupInputsState() {
+  const filterDark = Boolean(document.getElementById('db-cleanup-filter-dark')?.checked);
+  const brightInput = document.getElementById('db-cleanup-brightness');
+  if (brightInput) brightInput.disabled = !filterDark || isBusy;
+  const applyBtn = document.getElementById('db-cleanup-apply-btn');
+  if (applyBtn) {
+    const count = Number(lastCleanupPreview?.matched_captures || 0);
+    applyBtn.disabled = isBusy || count <= 0;
+    applyBtn.textContent = count > 0 ? `Удалить найденные (${count})` : 'Удалить найденные';
+  }
+}
+
+function invalidateCleanupPreview() {
+  lastCleanupPreview = null;
+  const box = document.getElementById('db-cleanup-preview-box');
+  if (box) {
+    box.textContent = '';
+    box.classList.add('hidden');
+  }
+  syncCleanupInputsState();
+}
+
+function renderCleanupPreview(preview) {
+  const box = document.getElementById('db-cleanup-preview-box');
+  if (!box) return;
+  box.textContent = '';
+  if (!preview) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  const matched = Number(preview.matched_captures || 0);
+  const summaryLine = document.createElement('div');
+  summaryLine.className = 'db-cleanup-summary-line';
+  if (matched === 0) {
+    summaryLine.textContent = `Подходящих кадров не найдено (проверено: ${preview.total_scanned || 0}).`;
+  } else {
+    const byReason = preview.by_reason || {};
+    summaryLine.textContent =
+      `Найдено: ${matched} снимк., ${preview.matched_measurements || 0} замеров, ` +
+      `${preview.matched_media_files || 0} файлов (${formatBytes(preview.matched_media_bytes)}). ` +
+      `По расписанию: ${byReason.night || 0}, по яркости: ${byReason.dark || 0}, оба: ${byReason.night_and_dark || 0}.`;
+  }
+  box.appendChild(summaryLine);
+
+  if (matched > 0 && preview.earliest_at && preview.latest_at) {
+    const rangeLine = document.createElement('div');
+    rangeLine.className = 'db-cleanup-range';
+    rangeLine.textContent = `Период: ${formatDateTime(preview.earliest_at)} — ${formatDateTime(preview.latest_at)}`;
+    box.appendChild(rangeLine);
+  }
+
+  const samples = Array.isArray(preview.samples) ? preview.samples : [];
+  if (samples.length > 0) {
+    const list = document.createElement('ul');
+    list.className = 'db-cleanup-samples';
+    samples.forEach((s) => {
+      const li = document.createElement('li');
+      const reasonText =
+        s.reason === 'night_and_dark'
+          ? 'ночь+тёмный'
+          : s.reason === 'night'
+            ? `ночь (${s.window})`
+            : `яркость ${s.brightness}`;
+      const manualTag = s.is_manual ? ' [ручной]' : '';
+      li.textContent = `${s.installation_name} · ${s.captured_at_local}${manualTag} · ${reasonText}`;
+      list.appendChild(li);
+    });
+    box.appendChild(list);
+  }
+
+  box.classList.remove('hidden');
+}
+
+async function handleCleanupPreview() {
+  if (currentRole !== 'developer' || isBusy) return;
+  isBusy = true;
+  setDbError('');
+  setActionButtonsDisabled(true);
+  try {
+    const res = await api.previewCleanupCaptures(getCleanupFilterPayload());
+    lastCleanupPreview = res;
+    renderCleanupPreview(res);
+  } catch (err) {
+    invalidateCleanupPreview();
+    setDbError(err.message || 'Не удалось построить предпросмотр очистки');
+  } finally {
+    isBusy = false;
+    setActionButtonsDisabled(false);
+    syncCleanupInputsState();
+  }
+}
+
+async function handleCleanupApply() {
+  if (currentRole !== 'developer' || isBusy || !lastCleanupPreview) return;
+  const count = Number(lastCleanupPreview.matched_captures || 0);
+  if (count <= 0) return;
+
+  const confirmed = await showConfirm(
+    `Удалить ${count} снимк. (${formatBytes(lastCleanupPreview.matched_media_bytes)}) и связанные замеры? Перед удалением будет создана резервная копия SQLite.`,
+    'Очистка ночных / тёмных кадров',
+    `Удалить (${count})`,
+    'Отмена'
+  );
+  if (!confirmed) return;
+
+  isBusy = true;
+  setDbError('');
+  setActionButtonsDisabled(true);
+  try {
+    const payload = {
+      ...getCleanupFilterPayload(),
+      capture_ids: Array.isArray(lastCleanupPreview.capture_ids)
+        ? lastCleanupPreview.capture_ids
+        : undefined,
+    };
+    const res = await api.cleanupCaptures(payload);
+    invalidateCleanupPreview();
+    if (res && res.stats) {
+      renderDbStatus(res);
+    } else {
+      await refreshDbStatus();
+    }
+    const delCaps = res?.deleted?.captures ?? count;
+    const bakHint = res?.backup_path ? ` · бэкап: ${res.backup_path}` : '';
+    showToast(`Удалено снимков: ${delCaps}${bakHint}`);
+    if (typeof onDbChangedCallback === 'function') {
+      await onDbChangedCallback({ action: 'cleanup_captures', fullReset: false, result: res });
+    }
+  } catch (err) {
+    setDbError(err.message || 'Ошибка очистки ночных / тёмных кадров');
+  } finally {
+    isBusy = false;
+    setActionButtonsDisabled(false);
+    syncCleanupInputsState();
+  }
 }
 
 export async function refreshDbStatus() {
@@ -224,4 +393,33 @@ export function initDbMaintenance() {
       });
     });
   }
+
+  const cleanupPreviewBtn = document.getElementById('db-cleanup-preview-btn');
+  const cleanupApplyBtn = document.getElementById('db-cleanup-apply-btn');
+  if (cleanupPreviewBtn) cleanupPreviewBtn.addEventListener('click', handleCleanupPreview);
+  if (cleanupApplyBtn) cleanupApplyBtn.addEventListener('click', handleCleanupApply);
+  [
+    'db-cleanup-filter-night',
+    'db-cleanup-schedule-mode',
+    'db-cleanup-day-start',
+    'db-cleanup-day-end',
+    'db-cleanup-filter-dark',
+    'db-cleanup-brightness',
+    'db-cleanup-keep-manual',
+  ].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('change', () => {
+        invalidateCleanupPreview();
+        syncCleanupInputsState();
+      });
+      if (el.type === 'number' || el.type === 'time') {
+        el.addEventListener('input', () => {
+          invalidateCleanupPreview();
+          syncCleanupInputsState();
+        });
+      }
+    }
+  });
+  syncCleanupInputsState();
 }

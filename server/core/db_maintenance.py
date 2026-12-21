@@ -1,18 +1,32 @@
 """Сервис статистики БД и обслуживания (очистка медиа, текущей сессии, установок и полный сброс)."""
 
 import contextlib
+import os
 import shutil
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from server.api import edge as edge_api
 from server.api.deps import format_utc_z
 from server.config import get_settings
-from server.core.light_state import compute_active_pin_states, sync_app_state_pins
+from server.core.light_state import (
+    compute_active_pin_states,
+    get_global_day_night_settings,
+    get_installation_light_snapshot,
+    sync_app_state_pins,
+)
+from shared.light_cycle import (
+    DEFAULT_DAY_END,
+    DEFAULT_DAY_START,
+    is_day_phase,
+    validate_day_night_window,
+)
 from server.core.live_manager import live_manager
 from server.core.rgb import get_rgb_variant_rel_path, resolve_media_abs_path
 from server.core.state import app_state
@@ -489,4 +503,365 @@ def run_db_maintenance(
         "deleted": deleted,
         "current_user_preserved": current_user_preserved,
         **status_after,
+    }
+
+
+CleanupScheduleMode = Literal["auto", "custom"]
+DEFAULT_DARK_BRIGHTNESS_THRESHOLD = 25.0
+
+
+def _compute_capture_media_info(cap: Capture, media_dir: Path) -> tuple[int, int]:
+    """Подсчитывает число файлов и суммарный размер в байтах для одного кадра."""
+    rel_paths = [cap.raw_image_path, cap.annotated_image_path]
+    if cap.raw_image_path:
+        rel_paths.append(get_rgb_variant_rel_path(cap.raw_image_path))
+    seen: set[Path] = set()
+    files_count = 0
+    total_bytes = 0
+    for rel in rel_paths:
+        if not rel:
+            continue
+        abs_path = resolve_media_abs_path(rel, media_dir)
+        if abs_path is None or abs_path in seen:
+            continue
+        seen.add(abs_path)
+        if abs_path.is_file():
+            files_count += 1
+            with contextlib.suppress(OSError):
+                total_bytes += abs_path.stat().st_size
+    return files_count, total_bytes
+
+
+def _measure_image_mean_brightness(abs_path: Path) -> float | None:
+    """Вычисляет среднюю яркость кадра (0..255) через Pillow + NumPy."""
+    if not abs_path.is_file():
+        return None
+    try:
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(abs_path) as im:
+            gray = im.convert("L")
+            gray.thumbnail((160, 160))
+            arr = np.asarray(gray, dtype=np.float32)
+            if arr.size == 0:
+                return None
+            return round(float(arr.mean()), 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _create_sqlite_backup(db: Session, *, label: str = "cleanup") -> str | None:
+    """Создаёт согласованную резервную копию файловой SQLite БД через Connection.backup()."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "sqlite":
+        return None
+    db_file = bind.url.database
+    if not db_file or db_file == ":memory:" or db_file.startswith("file::memory:"):
+        return None
+    src_path = Path(db_file).resolve()
+    if not src_path.is_file():
+        return None
+
+    parent = src_path.parent
+    backup_dir = (
+        parent.parent
+        if (parent / ".git").exists() and os.access(parent.parent, os.W_OK)
+        else parent
+    )
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = backup_dir / f"{src_path.name}.bak-{label}-{ts}"
+    suffix = 1
+    while backup_path.exists():
+        backup_path = backup_dir / f"{src_path.name}.bak-{label}-{ts}-{suffix}"
+        suffix += 1
+
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(str(src_path))
+        dst_conn = sqlite3.connect(str(backup_path))
+        src_conn.backup(dst_conn)
+    except Exception as exc:  # noqa: BLE001
+        if backup_path.exists():
+            with contextlib.suppress(OSError):
+                backup_path.unlink()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Не удалось создать резервную копию SQLite перед очисткой: {exc}",
+        ) from exc
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+
+    return str(backup_path)
+
+
+def _resolve_cleanup_candidates(
+    db: Session,
+    *,
+    installation_id: int | None = None,
+    filter_night: bool = True,
+    schedule_mode: CleanupScheduleMode = "auto",
+    day_start: str = DEFAULT_DAY_START,
+    day_end: str = DEFAULT_DAY_END,
+    filter_dark: bool = False,
+    brightness_threshold: float = DEFAULT_DARK_BRIGHTNESS_THRESHOLD,
+    include_manual: bool = False,
+    capture_ids: list[int] | None = None,
+    media_dir: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Подбирает снимки для очистки по ночному расписанию и/или низкой яркости."""
+    if not filter_night and not filter_dark:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Включите хотя бы один фильтр: ночное время или низкая яркость",
+        )
+
+    try:
+        norm_start, norm_end = validate_day_night_window(day_start, day_end)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    target_media_dir = media_dir or edge_api.get_media_dir()
+    global_dn = get_global_day_night_settings(db)
+    insts = db.query(Installation).all()
+    inst_map = {inst.id: inst for inst in insts}
+    inst_windows: dict[int, tuple[str, str, str]] = {}
+    for inst in insts:
+        snap = get_installation_light_snapshot(db, inst, global_day_night=global_dn)
+        if schedule_mode == "auto" and snap["global_day_night_enabled"]:
+            inst_windows[inst.id] = (
+                snap["global_day_start"],
+                snap["global_day_end"],
+                "global",
+            )
+        elif schedule_mode == "auto" and snap["day_night_enabled"]:
+            inst_windows[inst.id] = (
+                snap["day_start"],
+                snap["day_end"],
+                "unit",
+            )
+        else:
+            inst_windows[inst.id] = (norm_start, norm_end, "fallback")
+
+    query = db.query(Capture)
+    if installation_id is not None:
+        query = query.filter(Capture.installation_id == installation_id)
+    if not include_manual:
+        query = query.filter(Capture.is_manual.is_(False))
+    if capture_ids is not None:
+        if not capture_ids:
+            return [], {
+                "total_scanned": 0,
+                "matched_captures": 0,
+                "matched_measurements": 0,
+                "matched_media_files": 0,
+                "matched_media_bytes": 0,
+                "by_reason": {"night": 0, "dark": 0, "night_and_dark": 0},
+                "earliest_at": None,
+                "latest_at": None,
+                "samples": [],
+                "fallback_window": f"{norm_start}–{norm_end}",
+            }
+        query = query.filter(Capture.id.in_(capture_ids))
+
+    captures = query.order_by(Capture.captured_at.asc(), Capture.id.asc()).all()
+    matched: list[dict[str, Any]] = []
+    reason_counts = {"night": 0, "dark": 0, "night_and_dark": 0}
+    total_meas = 0
+    total_files = 0
+    total_bytes = 0
+
+    for cap in captures:
+        dt_utc = _ensure_utc(cap.captured_at)
+        local_dt = dt_utc.astimezone() if dt_utc is not None else None
+        win_start, win_end, win_src = inst_windows.get(
+            cap.installation_id, (norm_start, norm_end, "fallback")
+        )
+
+        is_night_match = False
+        if filter_night and local_dt is not None:
+            is_night_match = not is_day_phase(
+                win_start, win_end, now_time=local_dt.time()
+            )
+
+        is_dark_match = False
+        brightness: float | None = None
+        if filter_dark and cap.raw_image_path:
+            raw_abs = resolve_media_abs_path(cap.raw_image_path, target_media_dir)
+            if raw_abs is not None:
+                brightness = _measure_image_mean_brightness(raw_abs)
+                if brightness is not None and brightness < float(brightness_threshold):
+                    is_dark_match = True
+
+        if not (is_night_match or is_dark_match):
+            continue
+
+        if is_night_match and is_dark_match:
+            reason = "night_and_dark"
+        elif is_night_match:
+            reason = "night"
+        else:
+            reason = "dark"
+        reason_counts[reason] += 1
+
+        meas_count = len(cap.plant_measurements or [])
+        files_count, files_bytes = _compute_capture_media_info(cap, target_media_dir)
+        total_meas += meas_count
+        total_files += files_count
+        total_bytes += files_bytes
+
+        inst = inst_map.get(cap.installation_id)
+        matched.append(
+            {
+                "capture": cap,
+                "capture_id": cap.id,
+                "installation_id": cap.installation_id,
+                "installation_name": inst.name if inst else f"#{cap.installation_id}",
+                "captured_at": format_utc_z(cap.captured_at),
+                "captured_at_local": (
+                    local_dt.strftime("%d.%m.%Y, %H:%M:%S") if local_dt else "—"
+                ),
+                "is_manual": bool(cap.is_manual),
+                "reason": reason,
+                "window": f"{win_start}–{win_end}",
+                "window_source": win_src,
+                "brightness": brightness,
+                "measurements_count": meas_count,
+                "media_bytes": files_bytes,
+            }
+        )
+
+    samples = [
+        {
+            k: v
+            for k, v in item.items()
+            if k != "capture"
+        }
+        for item in matched[:8]
+    ]
+    summary = {
+        "total_scanned": len(captures),
+        "matched_captures": len(matched),
+        "matched_measurements": total_meas,
+        "matched_media_files": total_files,
+        "matched_media_bytes": total_bytes,
+        "by_reason": reason_counts,
+        "earliest_at": matched[0]["captured_at"] if matched else None,
+        "latest_at": matched[-1]["captured_at"] if matched else None,
+        "capture_ids": [item["capture_id"] for item in matched],
+        "samples": samples,
+        "fallback_window": f"{norm_start}–{norm_end}",
+        "schedule_mode": schedule_mode,
+        "filter_night": filter_night,
+        "filter_dark": filter_dark,
+        "brightness_threshold": float(brightness_threshold),
+        "include_manual": include_manual,
+    }
+    return matched, summary
+
+
+def preview_cleanup_captures(
+    db: Session,
+    *,
+    installation_id: int | None = None,
+    filter_night: bool = True,
+    schedule_mode: CleanupScheduleMode = "auto",
+    day_start: str = DEFAULT_DAY_START,
+    day_end: str = DEFAULT_DAY_END,
+    filter_dark: bool = False,
+    brightness_threshold: float = DEFAULT_DARK_BRIGHTNESS_THRESHOLD,
+    include_manual: bool = False,
+    media_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Предпросмотр кадров, подлежащих очистке по расписанию и/или яркости."""
+    _, summary = _resolve_cleanup_candidates(
+        db,
+        installation_id=installation_id,
+        filter_night=filter_night,
+        schedule_mode=schedule_mode,
+        day_start=day_start,
+        day_end=day_end,
+        filter_dark=filter_dark,
+        brightness_threshold=brightness_threshold,
+        include_manual=include_manual,
+        media_dir=media_dir,
+    )
+    return summary
+
+
+def cleanup_captures(
+    db: Session,
+    *,
+    installation_id: int | None = None,
+    filter_night: bool = True,
+    schedule_mode: CleanupScheduleMode = "auto",
+    day_start: str = DEFAULT_DAY_START,
+    day_end: str = DEFAULT_DAY_END,
+    filter_dark: bool = False,
+    brightness_threshold: float = DEFAULT_DARK_BRIGHTNESS_THRESHOLD,
+    include_manual: bool = False,
+    capture_ids: list[int] | None = None,
+    media_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Удаляет подобранные ночные/тёмные кадры после автоматического бэкапа SQLite."""
+    target_media_dir = media_dir or edge_api.get_media_dir()
+    matched, summary = _resolve_cleanup_candidates(
+        db,
+        installation_id=installation_id,
+        filter_night=filter_night,
+        schedule_mode=schedule_mode,
+        day_start=day_start,
+        day_end=day_end,
+        filter_dark=filter_dark,
+        brightness_threshold=brightness_threshold,
+        include_manual=include_manual,
+        capture_ids=capture_ids,
+        media_dir=target_media_dir,
+    )
+    if not matched:
+        status_payload = get_db_status_payload(db, media_dir=target_media_dir)
+        return {
+            "status": "ok",
+            "backup_path": None,
+            "deleted": {"captures": 0, "measurements": 0, "media_files": 0},
+            "preview": summary,
+            **status_payload,
+        }
+
+    backup_path = _create_sqlite_backup(db, label="cleanup")
+    cap_ids_to_del = [item["capture_id"] for item in matched]
+    removed_files = 0
+    for item in matched:
+        removed_files += _remove_capture_files(item["capture"], target_media_dir)
+
+    deleted_meas = (
+        db.query(PlantMeasurement)
+        .filter(PlantMeasurement.capture_id.in_(cap_ids_to_del))
+        .delete(synchronize_session=False)
+    )
+    deleted_caps = (
+        db.query(Capture)
+        .filter(Capture.id.in_(cap_ids_to_del))
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+
+    status_payload = get_db_status_payload(db, media_dir=target_media_dir)
+    return {
+        "status": "ok",
+        "backup_path": backup_path,
+        "deleted": {
+            "captures": deleted_caps,
+            "measurements": deleted_meas,
+            "media_files": removed_files,
+        },
+        "preview": summary,
+        **status_payload,
     }

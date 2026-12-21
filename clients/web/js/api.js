@@ -271,6 +271,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action, confirm: true }),
     }),
+  previewCleanupCaptures: (payload) =>
+    request('/api/system/db/cleanup/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  cleanupCaptures: (payload) =>
+    request('/api/system/db/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ ...(payload || {}), confirm: true }),
+    }),
 
   // Ручная переразметка кадра (биолог / разработчик)
   relabelCapture: (captureId, payload) =>

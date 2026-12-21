@@ -499,6 +499,25 @@
                 <input type="number" id="relabel-area-value-input" class="form-input relabel-area-value-input" step="0.1" min="0.1" placeholder="Точно, опц." disabled>
               </div>
             </div>
+
+            <div class="relabel-row">
+              <label class="toggle-switch relabel-row-toggle" aria-label="Корректировать ArUco-маркер">
+                <input type="checkbox" id="relabel-aruco-toggle">
+                <span class="toggle-slider"></span>
+              </label>
+              <span class="relabel-row-label">ArUco-маркер:</span>
+              <div class="relabel-row-controls relabel-aruco-controls">
+                <span id="relabel-aruco-size" class="relabel-current-area">по настройкам установки</span>
+                <div id="relabel-aruco-action-control" class="segmented-control relabel-aruco-action-control">
+                  <button type="button" class="seg-btn active" data-aruco-action="redetect" disabled>Пересчитать</button>
+                  <button type="button" class="seg-btn" data-aruco-action="clear" disabled>Нет маркера</button>
+                </div>
+                <label class="relabel-aruco-all-label">
+                  <input type="checkbox" id="relabel-aruco-apply-all" disabled>
+                  <span>Ко всем снимкам установки</span>
+                </label>
+              </div>
+            </div>
           </div>
 
           <div id="gallery-relabel-error" class="form-error-inline hidden"></div>
@@ -1442,6 +1461,54 @@
         </div>
 
         <div id="db-maintenance-error" class="form-error-inline hidden"></div>
+
+        <section class="db-cleanup-panel" aria-label="Очистка ночных и тёмных кадров">
+          <div class="db-cleanup-header">
+            <span class="db-action-title">Очистить ночные / тёмные кадры</span>
+            <span class="db-action-desc">Сначала предпросмотр; перед удалением автоматически создаётся бэкап SQLite</span>
+          </div>
+
+          <div class="db-cleanup-options">
+            <label class="db-cleanup-check">
+              <input type="checkbox" id="db-cleanup-filter-night" checked>
+              <span>Удалять кадры в ночное время по расписанию</span>
+            </label>
+
+            <div class="db-cleanup-window-row">
+              <select id="db-cleanup-schedule-mode" class="form-input db-cleanup-select" aria-label="Источник расписания светового дня">
+                <option value="auto">Расписание установок (иначе окно справа)</option>
+                <option value="custom">Только указанное окно для всех</option>
+              </select>
+              <div class="db-cleanup-time-pair">
+                <span>День:</span>
+                <input type="time" id="db-cleanup-day-start" class="form-input db-cleanup-time" value="08:00" aria-label="Начало светового дня">
+                <span>–</span>
+                <input type="time" id="db-cleanup-day-end" class="form-input db-cleanup-time" value="22:00" aria-label="Конец светового дня">
+              </div>
+            </div>
+
+            <div class="db-cleanup-dark-row">
+              <label class="db-cleanup-check">
+                <input type="checkbox" id="db-cleanup-filter-dark">
+                <span>Также удалять слишком тёмные кадры (яркость &lt;</span>
+              </label>
+              <input type="number" id="db-cleanup-brightness" class="form-input db-cleanup-num" min="1" max="200" value="25" disabled aria-label="Порог яркости">
+              <span>из 255)</span>
+            </div>
+
+            <label class="db-cleanup-check">
+              <input type="checkbox" id="db-cleanup-keep-manual" checked>
+              <span>Не удалять ручные снимки</span>
+            </label>
+          </div>
+
+          <div class="db-cleanup-buttons">
+            <button type="button" id="db-cleanup-preview-btn" class="btn btn-secondary">Предпросмотр</button>
+            <button type="button" id="db-cleanup-apply-btn" class="btn btn-danger" disabled>Удалить найденные</button>
+          </div>
+
+          <div id="db-cleanup-preview-box" class="db-cleanup-preview hidden"></div>
+        </section>
 
         <div class="db-actions-list">
           <button type="button" id="db-action-media-only" class="btn btn-secondary btn-block db-action-btn" data-db-action="media_only">
