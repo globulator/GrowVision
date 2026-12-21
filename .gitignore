@@ -50,3 +50,4 @@ htmlcov/
 *.swo
 *~
 .DS_Store
+docs/raspberry_pi_hydropi.txt
