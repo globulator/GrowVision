@@ -228,6 +228,7 @@ def run_db_maintenance(
 ) -> dict[str, Any]:
     """Выполняет выбранный режим очистки БД и медиафайлов."""
     target_media_dir = media_dir or edge_api.get_media_dir()
+    backup_path = _create_sqlite_backup(db, label=action)
     deleted: dict[str, int] = {}
     current_user_preserved = False
 
@@ -502,6 +503,7 @@ def run_db_maintenance(
         "action": action,
         "deleted": deleted,
         "current_user_preserved": current_user_preserved,
+        "backup_path": backup_path,
         **status_after,
     }
 
@@ -533,22 +535,109 @@ def _compute_capture_media_info(cap: Capture, media_dir: Path) -> tuple[int, int
 
 
 def _measure_image_mean_brightness(abs_path: Path) -> float | None:
-    """Вычисляет среднюю яркость кадра (0..255) через Pillow + NumPy."""
+    """Вычисляет среднюю яркость кадра (0..255) через Pillow ImageStat."""
     if not abs_path.is_file():
         return None
     try:
-        import numpy as np
-        from PIL import Image
+        from PIL import Image, ImageStat
 
         with Image.open(abs_path) as im:
             gray = im.convert("L")
             gray.thumbnail((160, 160))
-            arr = np.asarray(gray, dtype=np.float32)
-            if arr.size == 0:
+            if gray.width == 0 or gray.height == 0:
                 return None
-            return round(float(arr.mean()), 2)
+            return round(float(ImageStat.Stat(gray).mean[0]), 2)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _get_sqlite_db_path(db: Session) -> Path | None:
+    """Возвращает путь к файлу SQLite БД или None для :memory:/не-SQLite."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "sqlite":
+        return None
+    db_file = bind.url.database
+    if not db_file or db_file == ":memory:" or db_file.startswith("file::memory:"):
+        return None
+    return Path(db_file).resolve()
+
+
+def _get_sqlite_backup_dir(src_path: Path) -> Path:
+    parent = src_path.parent
+    return (
+        parent.parent
+        if (parent / ".git").exists() and os.access(parent.parent, os.W_OK)
+        else parent
+    )
+
+
+def _prune_old_sqlite_backups(src_path: Path, backup_dir: Path, keep_path: Path) -> None:
+    """Удаляет все предыдущие бэкапы SQLite, оставляя только keep_path."""
+    keep_resolved = keep_path.resolve()
+    for candidate in backup_dir.glob(f"{src_path.name}.bak-*"):
+        try:
+            if candidate.is_file() and candidate.resolve() != keep_resolved:
+                candidate.unlink()
+        except OSError:
+            pass
+
+
+def get_latest_sqlite_backup(db: Session) -> dict[str, Any] | None:
+    """Возвращает метаданные самого свежего бэкапа SQLite."""
+    db_path = _get_sqlite_db_path(db)
+    if db_path is None:
+        return None
+    backup_dir = _get_sqlite_backup_dir(db_path)
+    candidates = sorted(
+        (p for p in backup_dir.glob(f"{db_path.name}.bak-*") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        return None
+    latest = candidates[0]
+    st = latest.stat()
+    return {
+        "path": str(latest),
+        "filename": latest.name,
+        "size_bytes": int(st.st_size),
+        "created_at": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
+    }
+
+
+def rollback_to_latest_sqlite_backup(db: Session) -> dict[str, Any]:
+    """Восстанавливает файловую SQLite БД из последнего бэкапа через Connection.backup()."""
+    db_path = _get_sqlite_db_path(db)
+    if db_path is None:
+        raise ValueError("Откат доступен только для файловой базы SQLite.")
+    latest = get_latest_sqlite_backup(db)
+    if not latest:
+        raise FileNotFoundError("Резервная копия базы данных не найдена.")
+    backup_path = Path(latest["path"])
+    if not backup_path.is_file():
+        raise FileNotFoundError("Файл резервной копии базы данных недоступен.")
+
+    db.close()
+    src = sqlite3.connect(str(backup_path))
+    dst = sqlite3.connect(str(db_path))
+    try:
+        src.backup(dst)
+        dst.commit()
+    finally:
+        dst.close()
+        src.close()
+
+    try:
+        bind = db.get_bind()
+        if bind is not None:
+            bind.dispose()
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "restored_from": str(backup_path),
+        "restored_filename": backup_path.name,
+    }
 
 
 def _create_sqlite_backup(db: Session, *, label: str = "cleanup") -> str | None:
@@ -582,6 +671,7 @@ def _create_sqlite_backup(db: Session, *, label: str = "cleanup") -> str | None:
         src_conn = sqlite3.connect(str(src_path))
         dst_conn = sqlite3.connect(str(backup_path))
         src_conn.backup(dst_conn)
+        _prune_old_sqlite_backups(src_path, backup_dir, backup_path)
     except Exception as exc:  # noqa: BLE001
         if backup_path.exists():
             with contextlib.suppress(OSError):

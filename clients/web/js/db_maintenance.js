@@ -145,6 +145,41 @@ function setActionButtonsDisabled(disabled) {
       !lastCleanupPreview ||
       Number(lastCleanupPreview.matched_captures || 0) <= 0;
   }
+  const rollbackBtn = document.getElementById('db-rollback-btn');
+  if (rollbackBtn && disabled) rollbackBtn.disabled = true;
+}
+
+function updateRollbackButtonState(latestBackup) {
+  const btn = document.getElementById('db-rollback-btn');
+  const hint = document.getElementById('db-rollback-hint');
+  const hasBackup = Boolean(latestBackup && latestBackup.filename);
+  if (btn) btn.disabled = !hasBackup || isBusy;
+  if (hint) {
+    hint.textContent = hasBackup
+      ? `Последний бэкап: ${latestBackup.filename}`
+      : 'Бэкап ещё не создан';
+  }
+}
+
+async function handleDbRollback() {
+  if (isBusy) return;
+  isBusy = true;
+  setButtonsDisabled(true);
+  setDbError('');
+  try {
+    const res = await api.rollbackDb();
+    invalidateCleanupPreview();
+    if (res && res.status) renderDbStatus(res.status);
+    updateRollbackButtonState(res ? res.latest_backup : null);
+    showToast(`База восстановлена из ${res.restored_filename || 'бэкапа'}`, 'success');
+    await refreshDbStatus();
+  } catch (err) {
+    setDbError(err.message || 'Не удалось откатить базу данных');
+  } finally {
+    isBusy = false;
+    setButtonsDisabled(false);
+    syncCleanupInputsState();
+  }
 }
 
 function getCleanupFilterPayload() {
@@ -169,6 +204,14 @@ function getCleanupFilterPayload() {
 }
 
 function syncCleanupInputsState() {
+  const filterNight = Boolean(document.getElementById('db-cleanup-filter-night')?.checked);
+  const scheduleMode = document.getElementById('db-cleanup-schedule-mode')?.value || 'auto';
+  const timeDisabled = !filterNight || scheduleMode !== 'custom' || isBusy;
+  const dayStartInput = document.getElementById('db-cleanup-day-start');
+  const dayEndInput = document.getElementById('db-cleanup-day-end');
+  if (dayStartInput) dayStartInput.disabled = timeDisabled;
+  if (dayEndInput) dayEndInput.disabled = timeDisabled;
+
   const filterDark = Boolean(document.getElementById('db-cleanup-filter-dark')?.checked);
   const brightInput = document.getElementById('db-cleanup-brightness');
   if (brightInput) brightInput.disabled = !filterDark || isBusy;
@@ -314,6 +357,7 @@ export async function refreshDbStatus() {
   try {
     const status = await api.getDbStatus();
     renderDbStatus(status);
+    updateRollbackButtonState(status ? status.latest_backup : null);
   } catch (err) {
     setDbError(err.message || 'Не удалось загрузить статистику БД');
   } finally {
@@ -396,6 +440,8 @@ export function initDbMaintenance() {
 
   const cleanupPreviewBtn = document.getElementById('db-cleanup-preview-btn');
   const cleanupApplyBtn = document.getElementById('db-cleanup-apply-btn');
+  const rollbackBtn = document.getElementById('db-rollback-btn');
+  if (rollbackBtn) rollbackBtn.addEventListener('click', handleDbRollback);
   if (cleanupPreviewBtn) cleanupPreviewBtn.addEventListener('click', handleCleanupPreview);
   if (cleanupApplyBtn) cleanupApplyBtn.addEventListener('click', handleCleanupApply);
   [

@@ -266,6 +266,11 @@ export const api = {
       method: 'POST',
     }),
   getDbStatus: () => request('/api/system/db/status'),
+  rollbackDb: () =>
+    request('/api/system/db/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
   runDbMaintenance: (action) =>
     request('/api/system/db/maintenance', {
       method: 'POST',

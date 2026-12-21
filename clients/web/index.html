@@ -1460,6 +1460,19 @@
           </div>
         </div>
 
+        <div class="db-rollback-row">
+          <button
+            type="button"
+            id="db-rollback-btn"
+            class="btn btn-secondary"
+            disabled
+            title="Восстанавливает записи SQLite из последнего бэкапа (удалённые JPEG-файлы с диска не возвращаются)"
+          >
+            Отменить последнее изменение
+          </button>
+          <span id="db-rollback-hint" class="db-action-desc">Бэкап ещё не создан</span>
+        </div>
+
         <div id="db-maintenance-error" class="form-error-inline hidden"></div>
 
         <section class="db-cleanup-panel" aria-label="Очистка ночных и тёмных кадров">
@@ -1476,8 +1489,8 @@
 
             <div class="db-cleanup-window-row">
               <select id="db-cleanup-schedule-mode" class="form-input db-cleanup-select" aria-label="Источник расписания светового дня">
-                <option value="auto">Расписание установок (иначе окно справа)</option>
-                <option value="custom">Только указанное окно для всех</option>
+                <option value="auto">По расписанию установок</option>
+                <option value="custom">В указанное окно для всех</option>
               </select>
               <div class="db-cleanup-time-pair">
                 <span>День:</span>
