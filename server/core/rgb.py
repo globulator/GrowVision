@@ -91,6 +91,21 @@ def resolve_capture_display_rel_path(raw_image_path: str, base_media_dir: Path) 
     return raw_image_path
 
 
+def build_versioned_media_url(rel_path: str | None, base_media_dir: Path) -> str:
+    """Возвращает URL медиафайла с версией ?v=<mtime_ns> для сброса кэша браузера."""
+    if not rel_path:
+        return ""
+    clean = str(rel_path).lstrip("/")
+    url = f"/{clean}"
+    try:
+        abs_path = resolve_media_abs_path(clean, base_media_dir)
+        if abs_path.is_file():
+            return f"{url}?v={abs_path.stat().st_mtime_ns}"
+    except OSError:
+        pass
+    return url
+
+
 def apply_rgb_to_capture_file(
     raw_image_path: str, rgb: dict[str, float], base_media_dir: Path
 ) -> bool:

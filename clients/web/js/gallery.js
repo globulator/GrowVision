@@ -26,7 +26,7 @@ let isChartOpen = false;
 let chartMode = 'cm2'; // 'cm2' | 'px'
 let isRelabelOpen = false;
 let isRelabelSubmitting = false;
-let relabelAreaDir = null; // 'smaller' | 'larger' | null
+let relabelAreaDir = 'none'; // 'smaller' | 'none' | 'larger'
 let relabelCountScope = 'current'; // 'current' | 'all'
 let relabelAreaScope = 'current'; // 'current' | 'all'
 let relabelArucoAction = 'redetect'; // 'redetect' | 'apply'
@@ -1476,7 +1476,7 @@ function updateRelabelSummaryText() {
         ? 'площадь −'
         : relabelAreaDir === 'larger'
           ? 'площадь +'
-          : 'площадь';
+          : 'переразметка по весам';
     parts.push(relabelAreaScope === 'all' ? `${dirLabel} (все кадры)` : `${dirLabel} (текущий)`);
   }
   if (arucoChecked) {
@@ -1647,7 +1647,7 @@ function syncRelabelRowControlsState() {
 
   areaDirBtns.forEach((btn) => {
     btn.disabled = !areaEnabled;
-    btn.classList.toggle('active', Boolean(relabelAreaDir && btn.dataset.dir === relabelAreaDir));
+    btn.classList.toggle('active', btn.dataset.dir === relabelAreaDir);
   });
   areaScopeBtns.forEach((btn) => {
     btn.disabled = !areaEnabled;
@@ -1695,7 +1695,7 @@ function resetRelabelFormState() {
   if (countToggle) countToggle.checked = false;
   if (areaToggle) areaToggle.checked = false;
   if (arucoToggle) arucoToggle.checked = false;
-  relabelAreaDir = null;
+  relabelAreaDir = 'none';
   relabelCountScope = 'current';
   relabelAreaScope = 'current';
   relabelArucoAction = 'redetect';
@@ -1864,11 +1864,10 @@ async function handleRelabelApply() {
   }
 
   if (useArea) {
-    if (relabelAreaDir !== 'smaller' && relabelAreaDir !== 'larger') {
-      setRelabelError('Выберите «Меньше» или «Больше»');
-      return;
-    }
-    payload.area_direction = relabelAreaDir;
+    payload.area_direction =
+      relabelAreaDir === 'smaller' || relabelAreaDir === 'larger'
+        ? relabelAreaDir
+        : 'none';
     if (relabelAreaScope === 'all') {
       payload.apply_area_to_all = true;
     }
@@ -1882,8 +1881,12 @@ async function handleRelabelApply() {
     const missingCount = allRawFrames.filter((f) => !doesFrameHaveArucoMarker(f)).length;
     const msgParts = [];
     if (isBatchCv) {
+      const weightsPhrase =
+        payload.area_direction === 'none' && payload.plant_count === undefined
+          ? 'с текущими весами'
+          : 'с новыми весами';
       msgParts.push(
-        `Пересчитать разметку на всех кадрах установки (≈ ${totalFrames} шт.) с новыми весами? Это может занять некоторое время.`
+        `Пересчитать разметку на всех кадрах установки (≈ ${totalFrames} шт.) ${weightsPhrase}? Это может занять некоторое время.`
       );
     }
     if (isBatchAruco) {
@@ -2171,8 +2174,8 @@ export function initGallery() {
       btn.addEventListener('click', () => {
         if (!areaToggle || !areaToggle.checked || isRelabelSubmitting) return;
         const dir = btn.dataset.dir;
-        if (dir !== 'smaller' && dir !== 'larger') return;
-        relabelAreaDir = relabelAreaDir === dir ? null : dir;
+        if (dir !== 'smaller' && dir !== 'larger' && dir !== 'none') return;
+        relabelAreaDir = dir === 'none' || relabelAreaDir === dir ? 'none' : dir;
         setRelabelError('');
         syncRelabelRowControlsState();
       });
