@@ -1,3 +1,5 @@
+from functools import lru_cache
+import statistics
 import subprocess
 import tempfile
 from datetime import UTC
@@ -46,6 +48,84 @@ def _avg_non_null(values: list[float | None], decimals: int = 1) -> float | None
     return round(sum(nums) / len(nums), decimals)
 
 
+_ARUCO_MEDIAN_WINDOW_RADIUS = 4
+_ARUCO_MEDIAN_MIN_SAMPLES = 3
+_ARUCO_OUTLIER_RATIO = 1.25
+
+
+@lru_cache(maxsize=2048)
+def _read_image_dims_cached(
+    path_str: str, mtime_ns: int, size_bytes: int
+) -> tuple[int, int] | None:
+    """Читает (width, height) из заголовка изображения с кэшированием по mtime/size."""
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(path_str) as im:
+            w, h = im.size
+            if w > 0 and h > 0:
+                return (int(w), int(h))
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _get_capture_image_dims(raw_image_path: str | None) -> tuple[int, int] | None:
+    """Возвращает реальные (width, height) кадра на диске или None."""
+    if not raw_image_path:
+        return None
+    try:
+        p = get_frame_file_path(raw_image_path)
+        st = p.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    return _read_image_dims_cached(str(p), st.st_mtime_ns, st.st_size)
+
+
+def _build_local_aruco_medians(
+    captures: list[Capture],
+    radius: int = _ARUCO_MEDIAN_WINDOW_RADIUS,
+    min_samples: int = _ARUCO_MEDIAN_MIN_SAMPLES,
+) -> dict[int, float]:
+    """Считает локальную скользящую медиану aruco_area_px внутри (camera_id, width, height).
+
+    Разные камеры и разрешения никогда не смешиваются; кадры без файла на диске пропускаются.
+    Скользящее окно подавляет одиночные шумовые выбросы и адаптируется к переносу камеры.
+    """
+    buckets: dict[tuple[int | None, int, int], list[tuple[int, float]]] = {}
+    for cap in captures:
+        if cap.aruco_area_px is None:
+            continue
+        ar_val = float(cap.aruco_area_px)
+        if ar_val <= 0:
+            continue
+        dims = _get_capture_image_dims(cap.raw_image_path)
+        if dims is None:
+            continue
+        key = (
+            int(cap.camera_id) if cap.camera_id is not None else None,
+            dims[0],
+            dims[1],
+        )
+        buckets.setdefault(key, []).append((int(cap.id), ar_val))
+
+    medians: dict[int, float] = {}
+    for entries in buckets.values():
+        n = len(entries)
+        if n < min_samples:
+            continue
+        vals = [v for _, v in entries]
+        for idx, (cap_id, _) in enumerate(entries):
+            lo = max(0, idx - radius)
+            hi = min(n, idx + radius + 1)
+            win = vals[lo:hi]
+            if len(win) >= min_samples:
+                medians[cap_id] = float(statistics.median(win))
+    return medians
+
+
 def get_frame_file_path(image_path: str) -> Path:
     """Строит абсолютный путь к файлу кадра строго через get_media_dir()."""
     base_media = get_media_dir()
@@ -82,6 +162,8 @@ def get_timelapse_frames(
 
     captures = query.order_by(Capture.captured_at.asc(), Capture.id.asc()).all()
 
+    local_aruco_medians = _build_local_aruco_medians(captures)
+
     frames = []
     for cap in captures:
         measurements = list(cap.plant_measurements or [])
@@ -96,6 +178,18 @@ def get_timelapse_frames(
             if cap.aruco_area_px is not None and float(cap.aruco_area_px) > 0
             else None
         )
+        local_median_aruco_px = local_aruco_medians.get(int(cap.id))
+        is_aruco_outlier = False
+        if own_aruco_px is not None and local_median_aruco_px is not None:
+            ratio = own_aruco_px / local_median_aruco_px
+            if ratio > _ARUCO_OUTLIER_RATIO or ratio < (1.0 / _ARUCO_OUTLIER_RATIO):
+                is_aruco_outlier = True
+
+        fallback_aruco_px = (
+            local_median_aruco_px
+            if local_median_aruco_px is not None
+            else own_aruco_px
+        )
 
         has_aruco_marker = own_aruco_px is not None
         has_persp_cm2 = plants_count > 0 and all(
@@ -104,12 +198,19 @@ def get_timelapse_frames(
         has_ratio_cal = inst.aruco_size_mm is not None and float(inst.aruco_size_mm) > 0
         has_aruco = bool(has_aruco_marker and (has_ratio_cal or has_persp_cm2))
 
+        use_median_override = (
+            is_aruco_outlier and has_ratio_cal and local_median_aruco_px is not None
+        )
         total_area_cm2: float | None = None
         avg_area_cm2: float | None = None
         if has_aruco:
             if plants_count == 0:
                 total_area_cm2 = 0.0
                 avg_area_cm2 = 0.0
+            elif use_median_override and local_median_aruco_px is not None:
+                scale = (float(inst.aruco_size_mm) / 10.0) ** 2
+                total_area_cm2 = round(total_area_px * scale / local_median_aruco_px, 2)
+                avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
             elif has_persp_cm2:
                 total_area_cm2 = round(
                     sum(
@@ -120,9 +221,9 @@ def get_timelapse_frames(
                     2,
                 )
                 avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
-            elif has_ratio_cal and own_aruco_px is not None:
+            elif has_ratio_cal and fallback_aruco_px is not None:
                 scale = (float(inst.aruco_size_mm) / 10.0) ** 2
-                total_area_cm2 = round(total_area_px * scale / own_aruco_px, 2)
+                total_area_cm2 = round(total_area_px * scale / fallback_aruco_px, 2)
                 avg_area_cm2 = round(total_area_cm2 / plants_count, 2)
 
         width_px = _avg_non_null([m.width_px for m in measurements], 1)
@@ -134,11 +235,18 @@ def get_timelapse_frames(
             _avg_non_null([m.height_mm for m in measurements], 1) if has_aruco else None
         )
 
-        area_display = calculate_capture_area_display(
-            measurements,
-            own_aruco_px if has_aruco else None,
-            inst.aruco_size_mm,
-        )
+        if use_median_override:
+            area_display = calculate_capture_area_display(
+                [{"area_px": m.area_px} for m in measurements],
+                local_median_aruco_px,
+                inst.aruco_size_mm,
+            )
+        else:
+            area_display = calculate_capture_area_display(
+                measurements,
+                fallback_aruco_px if has_aruco else None,
+                inst.aruco_size_mm,
+            )
         frames.append(
             {
                 "capture_id": cap.id,
