@@ -171,3 +171,155 @@ def test_timelapse_uses_own_aruco_fallback_and_prefers_persp_cm2(
         assert f2["area_display"] == "350.0 см²"
     finally:
         db.close()
+
+
+def _write_dummy_jpeg(path: Path, width: int, height: int) -> None:
+    Image = pytest.importorskip("PIL.Image")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (width, height), (0, 0, 0)).save(path, format="JPEG")
+
+
+def test_timelapse_local_median_isolates_resolutions_and_guards_outliers(
+    client: TestClient, test_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Локальная медиана не смешивает 720p/1296p и подавляет >25% выброс ArUco."""
+    pytest.importorskip("PIL.Image")
+    media_dir = tmp_path / "media"
+    monkeypatch.setattr("server.api.timelapse.get_media_dir", lambda: media_dir)
+
+    session_factory, _ = test_env
+    db: Session = session_factory()
+    try:
+        inst = Installation(
+            name="Медиана-изоляция",
+            culture_name="Салат",
+            aruco_size_mm=50.0,
+            is_archived=False,
+        )
+        db.add(inst)
+        db.commit()
+        db.refresh(inst)
+
+        t0 = datetime(2026, 12, 22, 0, 0, 0, tzinfo=UTC)
+        # 5 кадров 1280x720; кадр #2 — сбойный маркер 1800 (-50% от медианы 3600)
+        specs = [
+            (1280, 720, 3600.0, 50000.0, 347.22),
+            (1280, 720, 3610.0, 50139.0, 347.22),
+            (1280, 720, 1800.0, 50000.0, 694.44),
+            (1280, 720, 3590.0, 49861.0, 347.22),
+            (1280, 720, 3600.0, 50000.0, 347.22),
+            # 3 кадра 2304x1296 — отдельная корзина разрешения
+            (2304, 1296, 11664.0, 162000.0, 347.22),
+            (2304, 1296, 11664.0, 162000.0, 347.22),
+            (2304, 1296, 11664.0, 162000.0, 347.22),
+        ]
+        for i, (w, h, ar_px, area_px, area_cm2) in enumerate(specs):
+            rel = f"media/{inst.id}/raw_m_{i}.jpg"
+            _write_dummy_jpeg(media_dir / str(inst.id) / f"raw_m_{i}.jpg", w, h)
+            cap = Capture(
+                installation_id=inst.id,
+                captured_at=t0 + timedelta(hours=i),
+                is_manual=False,
+                raw_image_path=rel,
+                annotated_image_path=f"media/{inst.id}/ann_m_{i}.jpg",
+                aruco_area_px=ar_px,
+            )
+            db.add(cap)
+            db.flush()
+            db.add(
+                PlantMeasurement(
+                    capture_id=cap.id,
+                    plant_index=1,
+                    area_px=area_px,
+                    area_cm2=area_cm2,
+                )
+            )
+        db.commit()
+
+        resp = client.get(f"/api/timelapse/{inst.id}/frames")
+        assert resp.status_code == 200
+        frames = resp.json()["frames"]
+        assert len(frames) == 8
+        # Сбойный кадр #2 автоматически пересчитан по медиане 3600 (не 694.44)
+        assert frames[2]["total_area_cm2"] == pytest.approx(347.22, abs=0.5)
+        assert frames[2]["area_display"] == "347.2 см²"
+        # Корзина 2304x1296 не затронута 720p
+        for f in frames[5:]:
+            assert f["total_area_cm2"] == pytest.approx(347.22, abs=0.05)
+            assert f["area_display"] == "347.2 см²"
+    finally:
+        db.close()
+
+
+def test_timelapse_local_median_adapts_to_camera_move_and_smooths_fallback(
+    client: TestClient, test_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Скользящее окно сглаживает мелкий шум в fallback и адаптируется к переносу камеры."""
+    pytest.importorskip("PIL.Image")
+    media_dir = tmp_path / "media"
+    monkeypatch.setattr("server.api.timelapse.get_media_dir", lambda: media_dir)
+
+    session_factory, _ = test_env
+    db: Session = session_factory()
+    try:
+        inst = Installation(
+            name="Перенос-камеры",
+            culture_name="Базилик",
+            aruco_size_mm=50.0,
+            is_archived=False,
+        )
+        db.add(inst)
+        db.commit()
+        db.refresh(inst)
+
+        t0 = datetime(2026, 12, 22, 0, 0, 0, tzinfo=UTC)
+        # 5 кадров на прежней высоте (aruco~3600, area_cm2=None -> fallback по медиане)
+        # + 5 кадров после переноса камеры ближе (aruco=6000, area_cm2=350.0)
+        specs = [
+            (3600.0, 50400.0, None),
+            (3650.0, 50400.0, None),
+            (3600.0, 50400.0, None),
+            (3600.0, 50400.0, None),
+            (3600.0, 50400.0, None),
+            (6000.0, 84000.0, 350.0),
+            (6000.0, 84000.0, 350.0),
+            (6000.0, 84000.0, 350.0),
+            (6000.0, 84000.0, 350.0),
+            (6000.0, 84000.0, 350.0),
+        ]
+        for i, (ar_px, area_px, area_cm2) in enumerate(specs):
+            rel = f"media/{inst.id}/raw_mv_{i}.jpg"
+            _write_dummy_jpeg(media_dir / str(inst.id) / f"raw_mv_{i}.jpg", 1280, 720)
+            cap = Capture(
+                installation_id=inst.id,
+                captured_at=t0 + timedelta(hours=i),
+                is_manual=False,
+                raw_image_path=rel,
+                annotated_image_path=f"media/{inst.id}/ann_mv_{i}.jpg",
+                aruco_area_px=ar_px,
+            )
+            db.add(cap)
+            db.flush()
+            db.add(
+                PlantMeasurement(
+                    capture_id=cap.id,
+                    plant_index=1,
+                    area_px=area_px,
+                    area_cm2=area_cm2,
+                )
+            )
+        db.commit()
+
+        resp = client.get(f"/api/timelapse/{inst.id}/frames")
+        assert resp.status_code == 200
+        frames = resp.json()["frames"]
+        assert len(frames) == 10
+        # Шум 3650 на кадре #1 сглажен медианой 3600 -> ровно 350.0
+        assert frames[1]["total_area_cm2"] == pytest.approx(350.0, abs=0.05)
+        for f in frames[:5]:
+            assert f["total_area_cm2"] == pytest.approx(350.0, abs=5.0)
+        # После переноса камеры (6000) ложных срабатываний нет
+        for f in frames[5:]:
+            assert f["total_area_cm2"] == pytest.approx(350.0, abs=0.05)
+    finally:
+        db.close()
