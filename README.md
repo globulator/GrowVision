@@ -1,35 +1,42 @@
 # GrowVision
 
-Система автоматизированного наблюдения и фенотипирования растений в гидропонных установках. Raspberry Pi 5 по расписанию включает свет и импульсную вспышку, выполняет съёмку с экшн-камер через USB (UVC), рассчитывает проективную площадь листовой поверхности с помощью нейросетевой сегментации (ONNX) и передаёт кадры с метриками на сервер. Сервер сохраняет данные в SQLite, склеивает таймлапсы в MP4 и предоставляет API для веб-плеера, Telegram-бота и CLI.
+Система автоматизированного наблюдения за растениями в гидропонных установках и управления микроклиматом. Raspberry Pi по расписанию управляет основным светом и вспышкой (реле или ШИМ/MOSFET, поддержка RGB), выполняет съёмку с камер, рассчитывает проективную площадь листовой поверхности с помощью ONNX-модели сегментации и цветового алгоритма HSV (с калибровкой по ArUco и цветовому эталону) и передаёт кадры с метриками на сервер. Сервер хранит данные в SQLite (WAL), собирает таймлапсы в MP4, координирует модуль климата и полива (ESP8266) и предоставляет API для основного веб-интерфейса (Web SPA), Telegram-бота и CLI.
 
 ## Архитектура системы
 
-GrowVision организован как монорепозиторий, разделяющий компоненты по изолированным окружениям (`venv`). Серверный бэкенд на базе FastAPI и SQLAlchemy обеспечивает безопасную запись данных через транзакционный журнал SQLite (WAL) и строгие ограничения целостности (индексы, внешние ключи, CHECK-ограничения). Общий модуль `shared` содержит логику сквозного версионирования, форматтер логов и Pydantic-контракты обмена данными с Edge-устройствами.
+GrowVision организован как монорепозиторий с изолированными виртуальными окружениями Python (`venv`) для каждого компонента:
 
-Edge-агент для Raspberry Pi 5 управляет GPIO-реле и камерами, локально выполняет инференс нейросети и передаёт результаты через Edge API. Пользовательские интерфейсы включают CLI для терминального управления, Telegram-бота для мобильного мониторинга и оперативных команд, а также автономный Web SPA-клиент (просмотр таймлапсов, клиентский GIF-экспорт на Canvas, тестовые снимки, регистрация и вход через Telegram, 0 эмодзи / векторные SVG-иконки, без внешних сборок и CDN).
+- **`server/`** — бэкенд на базе FastAPI и SQLAlchemy (SQLite с WAL-режимом, `workers=1`), обслуживает REST API, MJPEG Live-стримы камер, хранилище медиафайлов (`server/media/`), фоновые задачи (таймауты команд, синхронизация цикла «День/Ночь», планировщик полива и вентиляции ESP), опциональный встроенный TCP-адаптер для ESP8266 и статику Web SPA.
+- **`edge_agent/`** — агент управления периферией и съёмкой для Raspberry Pi (поддерживает боевой режим `rpi` и эмуляцию `mock`). Работает с GPIO-реле и ШИМ/MOSFET, RGB-каналами, камерами (V4L2), Live-стримами, ONNX-инференсом, HSV-сегментацией, ArUco и цветовыми маркерами, офлайн-очередью кадров (`edge_agent/offline_queue/`) и опциональным локальным ESP TCP-мостом.
+- **`shared/`** — общий модуль сервера и агента: версионирование (`version.py`), логгер, Pydantic-контракты (`schemas.py`), генераторы SVG-маркеров (`markers.py`), логика пинов (`pins.py`), расписания (`schedule.py`), цикла «День/Ночь» (`light_cycle.py`), калибровки CV (`cv_calibration.py`) и протокол ESP-моста (`esp_bridge.py`).
+- **`clients/web/`** — основной веб-клиент (Web SPA на чистом HTML5/CSS3/ES6) с максимальным функционалом: галерея и клиентский GIF-экспорт, графики роста с экспортом CSV, ручная переразметка кадров и подстройка CV-весов, Live-стрим камер с V4L2-настройками и автоцветокоррекцией, управление установками, светом (вкл/выкл, ШИМ, RGB, «День/Ночь»), климатом и поливом (ESP), обслуживанием и бэкапами БД, профилями и сессиями, а также одноразовым подключением Raspberry Pi.
+- **`clients/telegram_bot/`** — Telegram-бот (`aiogram 3`) для мобильного мониторинга, галереи, сборки MP4-таймлапсов, ручной съёмки, управления светом/RGB/«День/Ночь», климатом и поливом, камерами и сессиями.
+- **`clients/cli/`** — консольный клиент (`Typer`, `rich`) для администрирования, автоматизации, работы с установками, камерами, реле, съёмкой, видео, телеметрией и CV-весами.
 
 ## Структура репозитория
 
-```text
+```
 GrowVision/
-├── docs/                       # Архитектурная документация, контракты и регламенты
-├── shared/                     # Общий код сервера и edge-агента (версионирование, схемы, логгер)
-├── server/                     # Бэкенд FastAPI, SQLite ORM-модели, хранилище медиа и тесты
-├── edge_agent/                 # Агент управления периферией и съёмкой для Raspberry Pi 5
+├── docs/                       # Руководства пользователя, развёртывания и подключения
+├── shared/                     # Общий код (версия, схемы, логгер, маркеры, ESP-мост)
+├── server/                     # Бэкенд FastAPI, API-роутеры, БД SQLite, core-сервисы и тесты
+├── edge_agent/                 # Краевой агент для RPi/Mock, vision-пайплайн, симулятор и тесты
 ├── clients/
-│   ├── cli/                    # Консольный интерфейс управления (Typer, rich)
-│   ├── telegram_bot/           # Telegram-бот для биологов и разработчиков (aiogram 3)
-│   └── web/                    # Веб-клиент Web SPA (чистый HTML5/CSS3/ES6, плеер, GIF-экспорт)
-├── tests/                      # Сквозные интеграционные тесты (E2E)
-├── requirements-dev.txt        # Общие зависимости для тестов и линтинга (pytest, ruff)
-└── VERSION                     # Источник версии проекта (0.7.0)
+│   ├── web/                    # Основной веб-интерфейс (Web SPA)
+│   ├── telegram_bot/           # Telegram-бот (aiogram 3) и тесты
+│   └── cli/                    # Консольный интерфейс и тесты
+├── scripts/                    # Скрипты установки, обновления (gv-update.sh), ESP и bump-push.sh
+├── tests/                      # Сквозные E2E-тесты и тесты установщика
+├── install.sh                  # Единый мастер установки и диагностики
+├── requirements-dev.txt        # Зависимости для разработки (pytest, ruff)
+└── VERSION                     # Источник версии проекта (1.0.0)
 ```
 
 ## Быстрый старт
 
 ### Единый мастер установки и диагностики (`./install.sh`)
 
-Для автоматической установки, диагностики окружения, генерации `.env` и `systemd`-юнитов используйте единый мастер (работает на стандартной библиотеке Python 3, без сторонних зависимостей):
+Мастер работает на стандартной библиотеке Python 3.11+ и запускает `scripts/installer.py`:
 
 ```bash
 # Интерактивный мастер
@@ -40,197 +47,95 @@ GrowVision/
 
 # Неинтерактивная установка с генерацией systemd-юнитов
 ./install.sh --non-interactive --profile 1 --topology A --output-systemd deploy/systemd
+
+# Быстрая смена паролей DEVELOPER_PASSWORD и BIOLOGIST_PASSWORD в server/.env
+./install.sh --set-passwords
 ```
 
 Поддерживаемые профили (`--profile`):
+
 1. `1` (`full`) — Server + Edge Agent + Telegram Bot + CLI на одной машине
 2. `2` (`server`) — только Server
 3. `3` (`edge`) — только Edge Agent (Raspberry Pi)
 4. `4` (`bot`) — только Telegram Bot
 5. `5` (`cli`) — только CLI
-6. `6` (`dev` / `mock`) — локальная разработка без железа (`HARDWARE_MODE=mock`, `MOCK_CAMERAS=true`)
+6. `6` (`dev`) — локальная разработка без железа
 
-Схемы топологии (`--topology`):
-- **A (Монолит)**: все компоненты на одном хосте (`127.0.0.1`).
-- **B (Server+Bot / Edge)**: Server и Bot на одном хосте, Edge-агент отдельно на Raspberry Pi (LAN или NetBird/Tailscale VPN).
-- **C (Распределённая)**: Server, Edge и Bot на разных хостах (через LAN или NetBird/Tailscale VPN).
-
-Дополнительно:
-- **Универсальное обновление (сервер / RPi):** `gv-update` (или `./scripts/gv-update.sh`)
+Топологии (`--topology`): **A** (монолит), **B** (Server+Bot / Edge), **C** (все компоненты на разных хостах).
 
 ### Сервер (ручной запуск)
 
-#### 1. Подготовка окружения сервера
-
 ```bash
 python3 -m venv server/.venv
-server/.venv/bin/pip install -r server/requirements.txt -r requirements-dev.txt
+server/.venv/bin/pip install -r server/requirements.txt
 cp server/.env.example server/.env
-```
-
-#### 2. Запуск сервера
-
-```bash
 server/.venv/bin/python -m server.main
 ```
 
-- Веб-интерфейс (Web SPA) с плеером таймлапсов, GIF-экспортом, тестовой съёмкой и помощником подключения Raspberry Pi доступен по адресу: `http://127.0.0.1:8000/`
-- Документация OpenAPI (Swagger UI) доступна по адресу: `http://127.0.0.1:8000/docs`
+- Веб-интерфейс (Web SPA): `http://127.0.0.1:8000/`
+- Документация OpenAPI (Swagger UI): `http://127.0.0.1:8000/docs`
 
-#### 3. Запуск тестов сервера и E2E
-
-```bash
-server/.venv/bin/pytest server/tests tests/e2e -q
-```
-
----
-
-### Консольный клиент (CLI)
-
-#### 1. Подготовка окружения CLI
-
-```bash
-python3 -m venv clients/cli/.venv
-clients/cli/.venv/bin/pip install -r clients/cli/requirements.txt -r requirements-dev.txt
-cp clients/cli/.env.example clients/cli/.env
-```
-
-#### 2. Запуск интерактивной оболочки (shell)
-
-```bash
-clients/cli/.venv/bin/python -m clients.cli.main shell
-```
-
-Внутри оболочки доступны все команды без префиксов (`unit list`, `snap take 1`, `system status`, `help` и др.).
-
-#### 3. Запуск одиночных команд
-
-```bash
-clients/cli/.venv/bin/python -m clients.cli.main unit list
-clients/cli/.venv/bin/python -m clients.cli.main version
-```
-
-#### 4. Запуск тестов CLI
-
-```bash
-clients/cli/.venv/bin/pytest clients/cli/tests -q
-```
-
----
-
-### Telegram-бот (`clients/telegram_bot`)
-
-Мобильный интерфейс для мониторинга установок, просмотра галереи плановых снимков, видео-таймлапсов и оперативного управления гидропоникой.
-
-#### 1. Подготовка окружения бота
-
-```bash
-python3 -m venv clients/telegram_bot/.venv
-clients/telegram_bot/.venv/bin/pip install -r clients/telegram_bot/requirements.txt -r requirements-dev.txt
-cp clients/telegram_bot/.env.example clients/telegram_bot/.env
-```
-
-Настройте переменные в `clients/telegram_bot/.env`:
-- `TELEGRAM_BOT_TOKEN` — токен бота от `@BotFather`
-- `SERVER_URL` — адрес сервера (по умолчанию `http://127.0.0.1:8000`)
-- `CLIENT_API_KEY` — ключ клиента (должен совпадать с `server/.env`)
-- `TELEGRAM_PROXY` — опциональный HTTP/SOCKS5 прокси для Telegram API (`http://`, `https://`, `socks5://`, `socks5h://`; схема `socks://` автоматически нормализуется в `socks5://`; внутренний клиент к Server API работает с `trust_env=False` и не зависит от системных прокси)
-- `BOT_DEBUG_LOG` — включение структурированного JSONL-журнала событий (true/false)
-
-#### 2. Запуск Telegram-бота
-
-```bash
-clients/telegram_bot/.venv/bin/python -m clients.telegram_bot.main
-```
-
-Для оперативного сбора баг-репортов пользователи могут отправить боту сообщение с `*` (например, `*ошибка в карточке`), а просмотреть журнал дефектов можно через встроенную утилиту:
-```bash
-clients/telegram_bot/.venv/bin/python -m clients.telegram_bot.tools.bug_log list
-```
-
-#### 3. Запуск тестов бота
-
-```bash
-clients/telegram_bot/.venv/bin/pytest clients/telegram_bot/tests -q
-```
-
----
-
-### Edge-агент (Raspberry Pi 5 / Mock)
-
-#### 1. Подготовка окружения Edge-агента
+### Edge-агент (Raspberry Pi / Mock)
 
 ```bash
 python3 -m venv edge_agent/.venv
-edge_agent/.venv/bin/pip install -r edge_agent/requirements.txt -r requirements-dev.txt
+edge_agent/.venv/bin/pip install -r edge_agent/requirements.txt
 cp edge_agent/.env.example edge_agent/.env
-```
 
-#### 2. Запуск Edge-агента на ПК (mock-режим)
-
-```bash
+# Локальный запуск в mock-режиме
 HARDWARE_MODE=mock edge_agent/.venv/bin/python -m edge_agent.main
-```
 
-Для развертывания на реальной плате Raspberry Pi 5 см. руководство [docs/DEPLOYMENT_RPI.md](file:///home/mcperchik/study/GrowVision/docs/DEPLOYMENT_RPI.md), схему подключения [docs/HARDWARE_WIRING.md](file:///home/mcperchik/study/GrowVision/docs/HARDWARE_WIRING.md) и задачу проверки [docs/user_tasks.md](file:///home/mcperchik/study/GrowVision/docs/user_tasks.md) (T-001).
-
-#### 3. Посев тестовых кадров (симулятор)
-
-Для мгновенного наполнения истории установки синтетическими или реальными снимками без ожидания плановой съемки:
-```bash
+# Посев тестовых кадров через встроенный симулятор
 edge_agent/.venv/bin/python -m edge_agent.simulator seed --installation 1 --frames 12
 ```
 
-#### 4. Запуск тестов Edge-агента
+### Telegram-бот
 
 ```bash
-edge_agent/.venv/bin/pytest edge_agent/tests -q
+python3 -m venv clients/telegram_bot/.venv
+clients/telegram_bot/.venv/bin/pip install -r clients/telegram_bot/requirements.txt
+cp clients/telegram_bot/.env.example clients/telegram_bot/.env
+clients/telegram_bot/.venv/bin/python -m clients.telegram_bot.main
 ```
 
----
-
-### Проверка качества кода (линтер и форматирование)
+### Консольный клиент (CLI)
 
 ```bash
+python3 -m venv clients/cli/.venv
+clients/cli/.venv/bin/pip install -r clients/cli/requirements.txt
+cp clients/cli/.env.example clients/cli/.env
+clients/cli/.venv/bin/python -m clients.cli.main shell
+```
+
+### Утилиты в `scripts/`
+
+- `scripts/gv-update.sh` (`gv-update`) — `git pull --ff-only`, обновление зависимостей всех найденных `.venv` и перезапуск установленных systemd-служб (`growvision-server`, `growvision-bot`, `growvision-edge`).
+- `scripts/install_server.sh` — развёртывание сервера и бота на Linux с генерацией `server/.env`, systemd-служб и `/usr/local/bin/gv-update`.
+- `scripts/configure_esp.py` — настройка Wi-Fi и адреса сервера на модуле ESP8266 по TCP (порт `7931`).
+- `scripts/bump-push.sh` — автоматическое увеличение patch-версии в `VERSION`, коммит и `git push origin main`.
+
+### Разработка: тесты и линтинг
+
+Выполняется из клона репозитория:
+
+```bash
+for v in server edge_agent clients/cli clients/telegram_bot; do
+  $v/.venv/bin/pip install -r requirements-dev.txt
+done
+
+PYTHONPATH=. server/.venv/bin/python -m pytest server/tests -q
+PYTHONPATH=. server/.venv/bin/python -m pytest tests/e2e -q
+PYTHONPATH=. edge_agent/.venv/bin/python -m pytest edge_agent/tests -q
+PYTHONPATH=. clients/cli/.venv/bin/python -m pytest clients/cli/tests -q
+PYTHONPATH=. clients/telegram_bot/.venv/bin/python -m pytest clients/telegram_bot/tests -q
+
 server/.venv/bin/ruff check .
 server/.venv/bin/ruff format --check .
 ```
 
 ## Документация
 
-- [docs/PROJECT.md](file:///home/mcperchik/study/GrowVision/docs/PROJECT.md) — паспорт проекта и правила разработки
-- [docs/USER_GUIDE.md](file:///home/mcperchik/study/GrowVision/docs/USER_GUIDE.md) — руководство пользователя по работе с CLI и Telegram-ботом
-- [docs/DEPLOYMENT_SERVER.md](file:///home/mcperchik/study/GrowVision/docs/DEPLOYMENT_SERVER.md) — развертывание сервера и Telegram-бота (systemd)
-- [docs/DEPLOYMENT_RPI.md](file:///home/mcperchik/study/GrowVision/docs/DEPLOYMENT_RPI.md) — развертывание Edge-агента на Raspberry Pi 5
-- [docs/HARDWARE_WIRING.md](file:///home/mcperchik/study/GrowVision/docs/HARDWARE_WIRING.md) — схема аппаратного подключения GPIO и камер
-- [docs/REPO_AND_VERSIONING.md](file:///home/mcperchik/study/GrowVision/docs/REPO_AND_VERSIONING.md) — структура монорепозитория и версионирование
-- [docs/DB_SCHEMA.md](file:///home/mcperchik/study/GrowVision/docs/DB_SCHEMA.md) — схема базы данных SQLite
-- [docs/API_CONTRACT.md](file:///home/mcperchik/study/GrowVision/docs/API_CONTRACT.md) — контракты Edge API и Client API
-- [docs/CLI_SPEC.md](file:///home/mcperchik/study/GrowVision/docs/CLI_SPEC.md) — спецификация консольного клиента
-- [docs/BOT_SPEC.md](file:///home/mcperchik/study/GrowVision/docs/BOT_SPEC.md) — спецификация Telegram-бота
-- [docs/WEB_SPEC.md](file:///home/mcperchik/study/GrowVision/docs/WEB_SPEC.md) — спецификация веб-плеера
-- [docs/user_tasks.md](file:///home/mcperchik/study/GrowVision/docs/user_tasks.md) — реестр задач пользователя (включая T-001)
-- [docs/stage_reports/stage-1.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-1.md) — отчёт по этапу 1
-- [docs/stage_reports/stage-2.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-2.md) — отчёт по этапу 2
-- [docs/stage_reports/stage-3.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-3.md) — отчёт по этапу 3
-- [docs/stage_reports/stage-4.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-4.md) — отчёт по этапу 4
-- [docs/stage_reports/stage-5.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-5.md) — отчёт по этапу 5
-- [docs/stage_reports/stage-6.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-6.md) — отчёт по этапу 6
-- [docs/stage_reports/stage-6.1.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-6.1.md) — отчёт по этапу 6.1
-- [docs/stage_reports/stage-7.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-7.md) — отчёт по этапу 7
-- [docs/stage_reports/stage-7.2.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-7.2.md) — отчёт по этапу 7.2 (исправления раунд 4)
-- [docs/stage_reports/stage-7.3.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-7.3.md) — отчёт по этапу 7.3
-- [docs/stage_reports/stage-7.4.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-7.4.md) — отчёт по этапу 7.4
-- [docs/stage_reports/stage-8.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.md) — отчёт по этапу 8
-- [docs/stage_reports/stage-8.1.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.1.md) — отчёт по этапу 8.1
-- [docs/stage_reports/stage-8.2.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.2.md) — отчёт по этапу 8.2
-- [docs/stage_reports/stage-8.3.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.3.md) — отчёт по этапу 8.3
-- [docs/stage_reports/stage-8.4.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.4.md) — отчёт по этапу 8.4
-- [docs/stage_reports/stage-8.4.1.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.4.1.md) — отчёт по этапу 8.4.1
-- [docs/stage_reports/stage-8.5.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.5.md) — отчёт по этапу 8.5
-- [docs/stage_reports/stage-8.6.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.6.md) — отчёт по этапу 8.6
-- [docs/stage_reports/stage-8.7.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.7.md) — отчёт по этапу 8.7
-- [docs/stage_reports/stage-8.8.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.8.md) — отчёт по этапу 8.8
-- [docs/stage_reports/stage-8.9.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.9.md) — отчёт по этапу 8.9
-- [docs/stage_reports/stage-8.10.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-8.10.md) — отчёт по этапу 8.10
-- [docs/stage_reports/stage-9.1.md](file:///home/mcperchik/study/GrowVision/docs/stage_reports/stage-9.1.md) — отчёт по этапу 9.1
+- [Руководство пользователя](docs/USER_GUIDE.md): Web SPA, Telegram-бот, CLI и инструменты тестирования
+- [Развёртывание сервера](docs/DEPLOYMENT_SERVER.md): сервер, бот, ESP-адаптер и systemd
+- [Развёртывание Edge-агента](docs/DEPLOYMENT_RPI.md): Raspberry Pi, ONNX/CV и systemd
+- [Подключение оборудования](docs/HARDWARE_WIRING.md): GPIO, реле, ШИМ/MOSFET, камеры и ESP8266
