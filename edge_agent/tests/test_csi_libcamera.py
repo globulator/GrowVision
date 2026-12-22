@@ -146,3 +146,61 @@ def test_scan_cameras_calls_libcamera_with_explicit_default_sys_dir() -> None:
             sys_dir=Path("/sys"),
         )
     assert any(c.hardware_id == "libcamera-0-imx708" for c in cams)
+
+
+def test_normalize_standard_720p_downscale_and_upscale() -> None:
+    cv2 = __import__("pytest").importorskip("cv2")
+    np = __import__("pytest").importorskip("numpy")
+
+    for src_w, src_h, exp_w, exp_h in (
+        (2304, 1296, 1280, 720),
+        (3840, 2160, 1280, 720),
+        (320, 240, 960, 720),
+        (1280, 960, 960, 720),
+    ):
+        img = np.zeros((src_h, src_w, 3), dtype=np.uint8)
+        ok, enc = cv2.imencode(".jpg", img)
+        assert ok
+        out = hw.normalize_jpeg_to_standard_height(enc.tobytes())
+        dec = cv2.imdecode(np.frombuffer(out, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert dec is not None
+        assert (dec.shape[1], dec.shape[0]) == (exp_w, exp_h)
+
+    # Уже 720p возвращается без перекодирования
+    img720 = np.zeros((720, 1280, 3), dtype=np.uint8)
+    ok, enc720 = cv2.imencode(".jpg", img720)
+    assert ok
+    raw720 = enc720.tobytes()
+    assert hw.normalize_jpeg_to_standard_height(raw720) == raw720
+
+
+def test_capture_csi_resizes_real_1296p_jpeg_to_720p() -> None:
+    cv2 = __import__("pytest").importorskip("cv2")
+    np = __import__("pytest").importorskip("numpy")
+
+    manager = hw.HardwareManager(mode="mock", mock_cameras=False)
+    img = np.full((1296, 2304, 3), 120, dtype=np.uint8)
+    ok, enc = cv2.imencode(".jpg", img)
+    assert ok
+    big_jpeg = enc.tobytes()
+
+    def fake_run(cmd: list[str], **kwargs):
+        Path(cmd[cmd.index("-o") + 1]).write_bytes(big_jpeg)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with (
+        patch(
+            "edge_agent.hardware.find_rpicam_binary",
+            return_value="/usr/bin/rpicam-still",
+        ),
+        patch(
+            "edge_agent.hardware.scan_libcamera_cameras",
+            return_value=hw.parse_libcamera_list_output(SAMPLE_IMX708_OUTPUT),
+        ),
+        patch("edge_agent.hardware.subprocess.run", side_effect=fake_run),
+    ):
+        data = manager.capture_frame("libcamera-0-imx708")
+
+    dec = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert dec is not None
+    assert (dec.shape[1], dec.shape[0]) == (1280, 720)

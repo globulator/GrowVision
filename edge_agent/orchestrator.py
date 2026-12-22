@@ -1416,6 +1416,52 @@ class EdgeOrchestrator:
         if getattr(self.live_stream, "process", None) is None:
             return None
 
+        # Изоляция разрешения Live от сохраняемых снимков: при Live ниже 720p
+        # (когда камера умеет выше) или с другими пропорциями уходим в нативный захват.
+        if not getattr(self.hardware, "use_mock_cameras", False):
+            from edge_agent.hardware import STANDARD_CAPTURE_HEIGHT
+
+            live_w = getattr(self.live_stream, "current_width", None)
+            live_h = getattr(self.live_stream, "current_height", None)
+            if isinstance(live_h, int) and live_h > 0:
+                prof_w: int | None = None
+                prof_h: int | None = None
+                try:
+                    prof = self.hardware.get_camera_profile(cam_hw_id)
+                    pw = getattr(prof, "max_width", None)
+                    ph = getattr(prof, "max_height", None)
+                    if isinstance(pw, int) and pw > 0:
+                        prof_w = pw
+                    if isinstance(ph, int) and ph > 0:
+                        prof_h = ph
+                except Exception:  # noqa: BLE001
+                    prof_w = None
+                    prof_h = None
+
+                if (
+                    live_h < STANDARD_CAPTURE_HEIGHT
+                    and prof_h is not None
+                    and prof_h > live_h
+                ):
+                    logger.info(
+                        f"[SNAP] Live {cam_hw_id} в {live_h}p (< {STANDARD_CAPTURE_HEIGHT}p), "
+                        f"штатный режим {prof_h}p — fallback на нативный захват"
+                    )
+                    return None
+
+                if (
+                    isinstance(live_w, int)
+                    and live_w > 0
+                    and prof_w is not None
+                    and prof_h is not None
+                    and abs((live_w / float(live_h)) - (prof_w / float(prof_h))) > 0.08
+                ):
+                    logger.info(
+                        f"[SNAP] Пропорции Live {live_w}x{live_h} отличаются "
+                        f"от штатного {prof_w}x{prof_h} — fallback на нативный захват"
+                    )
+                    return None
+
         l_pins = self._extract_channel_pins(inst, is_flash=False)
         f_pins = self._extract_channel_pins(inst, is_flash=True)
         has_light = bool(l_pins)
@@ -1634,6 +1680,9 @@ class EdgeOrchestrator:
         if is_live_for_cam:
             snap_bytes = self._capture_via_live_snapshot(inst, cam_hw_id, inst_delay)
             if snap_bytes is not None:
+                from edge_agent.hardware import normalize_jpeg_to_standard_height
+
+                snap_bytes = normalize_jpeg_to_standard_height(snap_bytes)
                 logger.info(
                     f"[SNAP] Кадр {cam_hw_id} получен через ustreamer /snapshot без паузы Live"
                 )
