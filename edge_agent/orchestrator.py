@@ -18,7 +18,11 @@ from edge_agent.vision import (
     apply_rgb_to_jpeg_bytes,
     normalize_cv_weights_state,
 )
-from shared.pins import DEFAULT_COLOR_HEX, normalize_hex_color, parse_gpio_pins, parse_optional_gpio_pins
+from shared.pins import (
+    DEFAULT_COLOR_HEX,
+    normalize_hex_color,
+    parse_optional_gpio_pins,
+)
 from shared.schemas import (
     CaptureMeta,
     CommandItem,
@@ -328,7 +332,9 @@ class EdgeOrchestrator:
         pins = getattr(inst, "flash_pins" if is_flash else "light_pins", None)
         if isinstance(pins, list) and pins:
             return [int(p) for p in pins]
-        raw_pin = getattr(inst, "flash_gpio_pin" if is_flash else "light_gpio_pin", None)
+        raw_pin = getattr(
+            inst, "flash_gpio_pin" if is_flash else "light_gpio_pin", None
+        )
         return parse_optional_gpio_pins(raw_pin)
 
     @staticmethod
@@ -1429,6 +1435,48 @@ class EdgeOrchestrator:
         same_pins = has_light and has_flash and (set(l_pins) == set(f_pins))
         begin_fn = getattr(self.hardware, "begin_capture_pins", None)
         end_fn = getattr(self.hardware, "end_capture_pins", None)
+        prev_light_state: bool | None = None
+        prev_flash_state: bool | None = None
+        if has_flash and not callable(end_fn):
+            for reader_name in ("get_desired_pin_state", "get_pin_state"):
+                state_reader = getattr(self.hardware, reader_name, None)
+                if not callable(state_reader):
+                    continue
+                if has_light and prev_light_state is None:
+                    val = state_reader(l_pins[0])
+                    if isinstance(val, bool):
+                        prev_light_state = val
+                if not same_pins and prev_flash_state is None:
+                    val = state_reader(f_pins[0])
+                    if isinstance(val, bool):
+                        prev_flash_state = val
+
+            if has_light and prev_light_state is None:
+                if bool(getattr(inst, "day_night_enabled", False)):
+                    day_start = getattr(inst, "day_start", None)
+                    day_end = getattr(inst, "day_end", None)
+                    if day_start and day_end:
+                        try:
+                            from shared.light_cycle import is_day_phase
+
+                            prev_light_state = is_day_phase(
+                                str(day_start),
+                                str(day_end),
+                                now_time=datetime.now().time(),
+                            )
+                        except (TypeError, ValueError):
+                            prev_light_state = (
+                                getattr(inst, "day_night_phase", None) != "night"
+                            )
+                    else:
+                        prev_light_state = (
+                            getattr(inst, "day_night_phase", None) != "night"
+                        )
+                else:
+                    prev_light_state = True
+
+            if not same_pins and prev_flash_state is None:
+                prev_flash_state = False
         if (has_light or has_flash) and callable(begin_fn):
             begin_fn(
                 light_arg,
@@ -1503,22 +1551,37 @@ class EdgeOrchestrator:
                         flash_brightness=f_brightness,
                     )
                 else:
-                    if has_flash and not same_pins:
-                        self.hardware.set_flash(
-                            flash_arg,
-                            False,
-                            source="capture_warmup",
-                            pin_mode=f_mode,
-                            brightness=f_brightness,
-                        )
-                    if has_light and has_flash and not same_pins:
+                    if same_pins:
                         self.hardware.set_light(
                             light_arg,
-                            True,
+                            bool(prev_light_state),
                             source="capture_warmup",
+                            color=l_color or DEFAULT_COLOR_HEX,
                             pin_mode=l_mode,
                             brightness=l_brightness,
                         )
+                    else:
+                        if has_flash:
+                            flash_restore_kwargs: dict[str, Any] = {
+                                "source": "capture_warmup",
+                                "pin_mode": f_mode,
+                                "brightness": f_brightness,
+                            }
+                            if f_color:
+                                flash_restore_kwargs["color"] = f_color
+                            self.hardware.set_flash(
+                                flash_arg,
+                                bool(prev_flash_state),
+                                **flash_restore_kwargs,
+                            )
+                        if has_light and has_flash:
+                            self.hardware.set_light(
+                                light_arg,
+                                bool(prev_light_state),
+                                source="capture_warmup",
+                                pin_mode=l_mode,
+                                brightness=l_brightness,
+                            )
 
     def _call_capture_sequence(
         self,
@@ -2329,9 +2392,7 @@ class EdgeOrchestrator:
             insts_to_capture.append(inst)
 
         if not insts_to_capture:
-            debug_log = (
-                f"Scheduled capture skipped (night phase, {skipped_night} installations)"
-            )
+            debug_log = f"Scheduled capture skipped (night phase, {skipped_night} installations)"
             self.last_scheduled_debug_log_line = debug_log
             return debug_log
 

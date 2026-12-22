@@ -90,8 +90,8 @@ After=network.target growvision-server.service
 [Service]
 Type=simple
 User=${TARGET_USER}
-WorkingDirectory=${PROJECT_ROOT}/clients/telegram_bot
-ExecStart=${PROJECT_ROOT}/clients/telegram_bot/.venv/bin/python main.py
+WorkingDirectory=${PROJECT_ROOT}
+ExecStart=${PROJECT_ROOT}/clients/telegram_bot/.venv/bin/python -m clients.telegram_bot.main
 Restart=always
 RestartSec=5
 

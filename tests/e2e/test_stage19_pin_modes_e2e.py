@@ -72,7 +72,7 @@ def test_stage19_web_ui_pin_modes_invariants():
         ("unit-editor-flash-pin-mode-group", "unit-editor-flash-pin"),
     ):
         row_match = re.search(
-            rf'<div class="pin-input-row">\s*<input[^>]*id="{pin_id}"[^>]*>\s*<div id="{group_id}" class="pin-mode-toggle"[^>]*>(.*?)</div>\s*</div>',
+            rf'<div class="pin-input-row">(?:(?!pin-input-row).)*?id="{pin_id}"(?:(?!pin-input-row).)*?<div id="{group_id}" class="pin-mode-toggle"[^>]*>(.*?)</div>\s*</div>',
             html,
             re.DOTALL,
         )

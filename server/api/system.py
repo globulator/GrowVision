@@ -29,9 +29,9 @@ from server.core.db_maintenance import (
     rollback_to_latest_sqlite_backup,
     run_db_maintenance,
 )
-from shared.light_cycle import DEFAULT_DAY_END, DEFAULT_DAY_START
 from server.core.system_status import is_rpi_online
 from server.db.models import Camera, SystemSetting, User
+from shared.light_cycle import DEFAULT_DAY_END, DEFAULT_DAY_START
 from shared.version import get_app_version
 
 router = APIRouter(tags=["system"])
@@ -393,15 +393,14 @@ def get_system_db_status(
     """GET /api/system/db/status (Developer): статистика таблиц БД и медиафайлов."""
     data = get_db_status_payload(db)
 
-
     data["latest_backup"] = get_latest_sqlite_backup(db)
     return data
 
 
 @router.post("/api/system/db/rollback", response_model=dict[str, Any])
 def db_rollback_endpoint(
-    db: Session = Depends(get_db),
-    _current_user: User = Depends(require_role("developer")),
+    db: Annotated[Session, Depends(get_db)],
+    _current_user: Annotated[User, Depends(require_role("developer"))],
 ) -> dict[str, Any]:
     try:
         res = rollback_to_latest_sqlite_backup(db)

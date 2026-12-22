@@ -51,10 +51,9 @@ from shared.pins import (
     format_gpio_pins,
     normalize_hex_color,
     normalize_pin_mode,
-    parse_gpio_pins,
+    parse_optional_gpio_pins,
     validate_brightness,
     validate_light_flash_disjoint,
-    parse_optional_gpio_pins,
 )
 from shared.schedule import compute_next_capture_at
 

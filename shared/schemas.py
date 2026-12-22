@@ -9,7 +9,6 @@ from shared.pins import (
     clamp_brightness,
     normalize_hex_color,
     normalize_pin_mode,
-    parse_gpio_pins,
     parse_optional_gpio_pins,
 )
 

@@ -568,7 +568,7 @@ def test_system_endpoints(client: TestClient, test_env):
     r_ver = client.get("/api/version")
     assert r_ver.status_code == 200
     assert "server_version" in r_ver.json()
-    assert r_ver.json()["server_version"].startswith("0.")
+    assert r_ver.json()["server_version"].startswith("1.")
 
     # 2. GET /api/system/status
     db = session_factory()

@@ -122,7 +122,6 @@ def test_schedule_alignment_pure_function():
     assert next_dt == datetime(2026, 11, 26, 0, 0, 0, tzinfo=UTC)
 
 
-
 def test_schedule_skips_night_without_flash_and_allows_with_flash():
     """Проверка пропуска ночных слотов в compute_next_capture_at (с учётом локальной TZ)."""
     from datetime import timezone
@@ -212,7 +211,7 @@ def test_installations_next_capture_at_respects_day_night_and_flash(
         resp_no_flash = client.get(f"/api/installations/{inst.id}")
         assert resp_no_flash.status_code == 200
         dt_no_flash = datetime.fromisoformat(
-            resp_no_flash.json()["next_capture_at"].replace("Z", "+00:00")
+            resp_no_flash.json()["next_capture_at"]
         ).astimezone(local_tz)
         assert is_day_phase(day_start, day_end, now_time=dt_no_flash.time()) is True
 
@@ -223,11 +222,12 @@ def test_installations_next_capture_at_respects_day_night_and_flash(
         resp_with_flash = client.get(f"/api/installations/{inst.id}")
         assert resp_with_flash.status_code == 200
         dt_with_flash = datetime.fromisoformat(
-            resp_with_flash.json()["next_capture_at"].replace("Z", "+00:00")
+            resp_with_flash.json()["next_capture_at"]
         ).astimezone(local_tz)
         assert is_day_phase(day_start, day_end, now_time=dt_with_flash.time()) is False
     finally:
         db.close()
+
 
 def test_installations_next_capture_at_serialization(client: TestClient, test_env):
     """Проверка отдачи поля next_capture_at в GET /api/installations."""

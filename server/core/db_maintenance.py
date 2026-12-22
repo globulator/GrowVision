@@ -22,12 +22,6 @@ from server.core.light_state import (
     get_installation_light_snapshot,
     sync_app_state_pins,
 )
-from shared.light_cycle import (
-    DEFAULT_DAY_END,
-    DEFAULT_DAY_START,
-    is_day_phase,
-    validate_day_night_window,
-)
 from server.core.live_manager import live_manager
 from server.core.rgb import get_rgb_variant_rel_path, resolve_media_abs_path
 from server.core.state import app_state
@@ -44,6 +38,12 @@ from server.db.models import (
     SystemSetting,
     TelegramContact,
     User,
+)
+from shared.light_cycle import (
+    DEFAULT_DAY_END,
+    DEFAULT_DAY_START,
+    is_day_phase,
+    validate_day_night_window,
 )
 from shared.logger import get_logger
 
@@ -205,7 +205,7 @@ def _clear_media_directory(
     removed_files = 0
     media_root_resolved = media_dir.resolve()
     for item in list(media_dir.rglob("*")):
-        if item.is_file() and item.name != ".gitkeep":
+        if item.is_file() and item.name != ".gitkeep":  # noqa: SIM102
             if _move_or_unlink_media_file(
                 item, media_root_resolved, backup_media_root, moved_rel_paths
             ):
@@ -279,7 +279,11 @@ def run_db_maintenance(
     moved_media_rels: list[str] = []
     try:
         if action == "media_only":
-            deleted["media_files"] = _clear_media_directory(target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["media_files"] = _clear_media_directory(
+                target_media_dir,
+                backup_media_root=media_bak_dir,
+                moved_rel_paths=moved_media_rels,
+            )
             deleted["measurements"] = db.query(PlantMeasurement).delete(
                 synchronize_session=False
             )
@@ -310,7 +314,10 @@ def run_db_maintenance(
                 cap
                 for cap in all_caps
                 if (
-                    ((dt := _ensure_utc(cap.captured_at)) is not None and dt >= started_at)
+                    (
+                        (dt := _ensure_utc(cap.captured_at)) is not None
+                        and dt >= started_at
+                    )
                     or cap.installation_id in inst_ids_to_del
                 )
             ]
@@ -318,7 +325,12 @@ def run_db_maintenance(
 
             removed_files = 0
             for cap in caps_to_del:
-                removed_files += _remove_capture_files(cap, target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+                removed_files += _remove_capture_files(
+                    cap,
+                    target_media_dir,
+                    backup_media_root=media_bak_dir,
+                    moved_rel_paths=moved_media_rels,
+                )
             deleted["media_files"] = removed_files
 
             if cap_ids_to_del:
@@ -357,7 +369,10 @@ def run_db_maintenance(
                 cmd.id
                 for cmd in all_cmds
                 if (
-                    ((dt := _ensure_utc(cmd.created_at)) is not None and dt >= started_at)
+                    (
+                        (dt := _ensure_utc(cmd.created_at)) is not None
+                        and dt >= started_at
+                    )
                     or (
                         cmd.installation_id is not None
                         and cmd.installation_id in inst_ids_to_del
@@ -402,7 +417,10 @@ def run_db_maintenance(
                 inv.id
                 for inv in all_invites
                 if (
-                    ((dt := _ensure_utc(inv.created_at)) is not None and dt >= started_at)
+                    (
+                        (dt := _ensure_utc(inv.created_at)) is not None
+                        and dt >= started_at
+                    )
                     or inv.created_by_user_id in user_ids_to_del
                 )
             }
@@ -410,7 +428,9 @@ def run_db_maintenance(
                 (
                     db.query(InviteCode)
                     .filter(InviteCode.used_by_user_id.in_(user_ids_to_del))
-                    .update({InviteCode.used_by_user_id: None}, synchronize_session=False)
+                    .update(
+                        {InviteCode.used_by_user_id: None}, synchronize_session=False
+                    )
                 )
             deleted["invite_codes"] = (
                 db.query(InviteCode)
@@ -450,7 +470,8 @@ def run_db_maintenance(
                 ids_to_del = {
                     r.id
                     for r in rows
-                    if (dt := _ensure_utc(r.recorded_at)) is not None and dt >= started_at
+                    if (dt := _ensure_utc(r.recorded_at)) is not None
+                    and dt >= started_at
                 }
                 deleted[key_name] = (
                     db.query(model)
@@ -483,7 +504,11 @@ def run_db_maintenance(
             sync_app_state_pins(compute_active_pin_states(db, remaining_active))
 
         elif action == "units_and_cameras":
-            deleted["media_files"] = _clear_media_directory(target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["media_files"] = _clear_media_directory(
+                target_media_dir,
+                backup_media_root=media_bak_dir,
+                moved_rel_paths=moved_media_rels,
+            )
             deleted["measurements"] = db.query(PlantMeasurement).delete(
                 synchronize_session=False
             )
@@ -512,7 +537,11 @@ def run_db_maintenance(
             sync_app_state_pins({})
 
         elif action == "full_reset":
-            deleted["media_files"] = _clear_media_directory(target_media_dir, backup_media_root=media_bak_dir, moved_rel_paths=moved_media_rels)
+            deleted["media_files"] = _clear_media_directory(
+                target_media_dir,
+                backup_media_root=media_bak_dir,
+                moved_rel_paths=moved_media_rels,
+            )
             deleted["measurements"] = db.query(PlantMeasurement).delete(
                 synchronize_session=False
             )
@@ -524,14 +553,18 @@ def run_db_maintenance(
             deleted["installations"] = db.query(Installation).delete(
                 synchronize_session=False
             )
-            deleted["invite_codes"] = db.query(InviteCode).delete(synchronize_session=False)
+            deleted["invite_codes"] = db.query(InviteCode).delete(
+                synchronize_session=False
+            )
             deleted["telegram_contacts"] = db.query(TelegramContact).delete(
                 synchronize_session=False
             )
             deleted["climate_sensors"] = db.query(ClimateSensorReading).delete(
                 synchronize_session=False
             )
-            deleted["ph_readings"] = db.query(PhReading).delete(synchronize_session=False)
+            deleted["ph_readings"] = db.query(PhReading).delete(
+                synchronize_session=False
+            )
             deleted["peripheral_logs"] = db.query(PeripheralLog).delete(
                 synchronize_session=False
             )
@@ -544,7 +577,9 @@ def run_db_maintenance(
             app_state.clear()
 
     finally:
-        _finalize_media_backup_manifest(media_bak_dir, backup_path, target_media_dir, moved_media_rels)
+        _finalize_media_backup_manifest(
+            media_bak_dir, backup_path, target_media_dir, moved_media_rels
+        )
 
     status_after = get_db_status_payload(db, media_dir=target_media_dir)
     return {
@@ -664,7 +699,9 @@ def _finalize_media_backup_manifest(
     )
 
 
-def _read_media_backup_info(db_path: Path, latest_filename: str) -> dict[str, Any] | None:
+def _read_media_backup_info(
+    db_path: Path, latest_filename: str
+) -> dict[str, Any] | None:
     bak_dir = _get_media_backup_dir(db_path)
     manifest_path = bak_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -683,7 +720,9 @@ def _read_media_backup_info(db_path: Path, latest_filename: str) -> dict[str, An
     return data
 
 
-def _prune_old_sqlite_backups(src_path: Path, backup_dir: Path, keep_path: Path) -> None:
+def _prune_old_sqlite_backups(
+    src_path: Path, backup_dir: Path, keep_path: Path
+) -> None:
     """Удаляет все предыдущие бэкапы SQLite, оставляя только keep_path."""
     keep_resolved = keep_path.resolve()
     for candidate in backup_dir.glob(f"{src_path.name}.bak-*"):
@@ -822,7 +861,7 @@ def _create_sqlite_backup(db: Session, *, label: str = "cleanup") -> str | None:
         dst_conn = sqlite3.connect(str(backup_path), timeout=30.0)
         src_conn.backup(dst_conn)
         _prune_old_sqlite_backups(src_path, backup_dir, backup_path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if backup_path.exists():
             with contextlib.suppress(OSError):
                 backup_path.unlink()
@@ -979,12 +1018,7 @@ def _resolve_cleanup_candidates(
         )
 
     samples = [
-        {
-            k: v
-            for k, v in item.items()
-            if k != "capture"
-        }
-        for item in matched[:8]
+        {k: v for k, v in item.items() if k != "capture"} for item in matched[:8]
     ]
     summary = {
         "total_scanned": len(captures),

@@ -618,8 +618,7 @@ class VisionPipeline:
             if area < min_area_px:
                 continue
             sides = [
-                float(_v.np.linalg.norm(pts[(i + 1) % 4] - pts[i]))
-                for i in range(4)
+                float(_v.np.linalg.norm(pts[(i + 1) % 4] - pts[i])) for i in range(4)
             ]
             min_side = min(sides)
             max_side = max(sides)
