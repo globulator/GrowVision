@@ -20,7 +20,7 @@ from server.api.deps import (
 from server.api.edge import get_media_dir
 from server.config import get_settings
 from server.core.area import calculate_capture_area_display
-from server.core.rgb import resolve_capture_display_rel_path
+from server.core.rgb import resolve_capture_display_rel_path, build_versioned_media_url
 from server.db.models import Camera, Capture, Installation, User
 from shared.logger import get_logger
 
@@ -252,8 +252,13 @@ def get_timelapse_frames(
                 "capture_id": cap.id,
                 "camera_id": cap.camera_id,
                 "captured_at": format_utc_z(cap.captured_at),
-                "raw_url": f"/{resolve_capture_display_rel_path(cap.raw_image_path, get_media_dir())}",
-                "annotated_url": f"/{cap.annotated_image_path}",
+                "raw_url": build_versioned_media_url(
+                    resolve_capture_display_rel_path(cap.raw_image_path, get_media_dir()),
+                    get_media_dir(),
+                ),
+                "annotated_url": build_versioned_media_url(
+                    cap.annotated_image_path, get_media_dir()
+                ),
                 "area_display": area_display,
                 "total_area_px": total_area_px,
                 "avg_area_px": avg_area_px,

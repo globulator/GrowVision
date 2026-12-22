@@ -25,7 +25,7 @@ from server.core.cv_calibration_service import (
     get_cv_weights_state,
     save_cv_weights_state,
 )
-from server.core.rgb import resolve_capture_display_rel_path, resolve_media_abs_path
+from server.core.rgb import resolve_capture_display_rel_path, resolve_media_abs_path, build_versioned_media_url
 from server.db.models import (
     Capture,
     EdgeCommand,
@@ -528,8 +528,13 @@ def _build_capture_relabel_summary(
         "installation_id": cap.installation_id,
         "camera_id": cap.camera_id,
         "captured_at": format_utc_z(cap.captured_at),
-        "raw_url": f"/{resolve_capture_display_rel_path(cap.raw_image_path, media_dir)}",
-        "annotated_url": f"/{cap.annotated_image_path}",
+        "raw_url": build_versioned_media_url(
+            resolve_capture_display_rel_path(cap.raw_image_path, media_dir),
+            media_dir,
+        ),
+        "annotated_url": build_versioned_media_url(
+            cap.annotated_image_path, media_dir
+        ),
         "aruco_area_px": (
             float(cap.aruco_area_px) if cap.aruco_area_px is not None else None
         ),
@@ -1080,8 +1085,12 @@ def relabel_capture(
     detected_count = len(existing_measurements)
     detected_area_px = sum(float(m.area_px) for m in existing_measurements)
 
+    area_rerun_requested = area_direction == "none"
+    effective_area_direction = None if area_direction == "none" else area_direction
     has_plant_feedback = (
-        plant_count is not None or area_direction is not None or area_value is not None
+        plant_count is not None
+        or effective_area_direction is not None
+        or area_value is not None
     )
     current_weights_state = get_cv_weights_state(db)
     if has_plant_feedback:
@@ -1090,7 +1099,7 @@ def relabel_capture(
             detected_count=detected_count,
             detected_area_px=detected_area_px,
             plant_count=plant_count,
-            area_direction=area_direction,
+            area_direction=effective_area_direction,
             area_value=area_value,
             capture_id=cap.id,
         )
@@ -1117,14 +1126,14 @@ def relabel_capture(
     cv_measurements: list[dict[str, Any]] | None = None
     cv_aruco_area_px: float | None = None
     cv_weights_state: dict[str, Any] | None = None
-    need_vision = has_plant_feedback or aruco_action == "redetect"
+    need_vision = has_plant_feedback or area_rerun_requested or aruco_action == "redetect"
 
     if need_vision:
         vision_res = _run_vision_relabel(
             raw_path=src_for_vision,
             weights_state=new_weights_state,
             plant_count=plant_count,
-            area_direction=area_direction,
+            area_direction=effective_area_direction,
             area_value=area_value,
             aruco_size_mm=inst.aruco_size_mm,
             inst_name=inst.name,
@@ -1211,7 +1220,7 @@ def relabel_capture(
         existing_area_px=detected_area_px,
         from_cv=from_cv,
         plant_count=plant_count,
-        area_direction=area_direction,
+        area_direction=effective_area_direction,
         area_value=area_value,
         aruco_area_px=effective_aruco_area,
         aruco_size_mm=inst.aruco_size_mm,
@@ -1277,7 +1286,12 @@ def relabel_capture(
 
     batch_count_active = bool(plant_count is not None and apply_count_to_all)
     batch_area_active = bool(
-        (area_direction is not None or area_value is not None) and apply_area_to_all
+        (
+            effective_area_direction is not None
+            or area_rerun_requested
+            or area_value is not None
+        )
+        and apply_area_to_all
     )
     batch_aruco_redetect_active = bool(
         aruco_action == "redetect"
