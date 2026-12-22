@@ -26,6 +26,64 @@ from shared.pins import (
 )
 from shared.schemas import DetectedCamera, HeartbeatHardware
 
+STANDARD_CAPTURE_HEIGHT = 720
+
+
+def normalize_frame_to_standard_height(
+    frame,
+    target_height: int = STANDARD_CAPTURE_HEIGHT,
+):
+    """Приводит BGR-кадр к стандартной высоте target_height с сохранением пропорций.
+
+    - Выше стандарта (1080p, 1296p, 4K) -> уменьшает через INTER_AREA.
+    - Ниже стандарта (240p, 480p) -> увеличивает через INTER_CUBIC.
+    - Равно стандарту -> возвращает без изменений.
+    """
+    if frame is None or not hasattr(frame, "shape"):
+        return frame
+    fh, fw = frame.shape[:2]
+    target_h = max(1, int(target_height))
+    if fh <= 0 or fw <= 0 or fh == target_h:
+        return frame
+    import cv2  # type: ignore
+
+    scale = float(target_h) / float(fh)
+    new_w = max(1, round(fw * scale))
+    interp = cv2.INTER_AREA if fh > target_h else cv2.INTER_CUBIC
+    return cv2.resize(frame, (new_w, target_h), interpolation=interp)
+
+
+def normalize_jpeg_to_standard_height(
+    jpeg_bytes: bytes,
+    target_height: int = STANDARD_CAPTURE_HEIGHT,
+    jpeg_quality: int = 85,
+) -> bytes:
+    """Приводит JPEG-байты к стандартной высоте target_height с сохранением пропорций.
+
+    Если кадр уже в целевой высоте или не декодируется как изображение, возвращает исходные байты.
+    """
+    if not jpeg_bytes:
+        return jpeg_bytes
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+    except ImportError:
+        return jpeg_bytes
+
+    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None:
+        return jpeg_bytes
+    if frame.shape[0] == max(1, int(target_height)):
+        return jpeg_bytes
+    resized = normalize_frame_to_standard_height(frame, target_height=target_height)
+    ok, enc = cv2.imencode(
+        ".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)]
+    )
+    if not ok:
+        return jpeg_bytes
+    return enc.tobytes()
+
 logger = get_logger("edge_agent.hardware")
 
 
@@ -2207,6 +2265,7 @@ class HardwareManager:
         elapsed = time.time() - start_ts
         actual_w, actual_h = int(width), int(height)
         luma = 0.0
+        saved_w, saved_h = actual_w, actual_h
         try:
             import cv2  # type: ignore
             import numpy as np  # type: ignore
@@ -2215,14 +2274,30 @@ class HardwareManager:
             frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if frame is not None:
                 actual_h, actual_w = frame.shape[:2]
+                saved_w, saved_h = actual_w, actual_h
                 luma = float(np.mean(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
+                if actual_h != STANDARD_CAPTURE_HEIGHT:
+                    resized = normalize_frame_to_standard_height(
+                        frame, target_height=STANDARD_CAPTURE_HEIGHT
+                    )
+                    ok, enc = cv2.imencode(
+                        ".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 85]
+                    )
+                    if ok:
+                        jpeg_bytes = enc.tobytes()
+                        saved_h, saved_w = resized.shape[:2]
         except Exception as exc:  # noqa: BLE001
             logger.debug(
                 f"[SNAP] Не удалось декодировать метаданные CSI-кадра {camera_hardware_id}: {exc}"
             )
 
+        norm_suffix = (
+            f" -> {saved_w}x{saved_h}"
+            if (saved_w, saved_h) != (actual_w, actual_h)
+            else ""
+        )
         logger.info(
-            f"[SNAP] Камера: {camera_hardware_id}, Разрешение: {actual_w}x{actual_h}, "
+            f"[SNAP] Камера: {camera_hardware_id}, Разрешение: {actual_w}x{actual_h}{norm_suffix}, "
             f"Кодек: CSI-JPG, Luma: {luma:.1f}, Время: {elapsed:.2f} с"
         )
         return jpeg_bytes
@@ -2350,13 +2425,17 @@ class HardwareManager:
                 f"{final_luma if final_luma is not None else 0.0:.1f}, Время: {elapsed:.2f} с"
             )
 
-            if target_frame is not None and target_frame.shape[0] > 720:
+            if (
+                target_frame is not None
+                and target_frame.shape[0] != STANDARD_CAPTURE_HEIGHT
+            ):
                 _fh, _fw = target_frame.shape[:2]
-                _scale = 720.0 / float(_fh)
-                target_frame = cv2.resize(
-                    target_frame,
-                    (max(1, round(_fw * _scale)), 720),
-                    interpolation=cv2.INTER_AREA,
+                target_frame = normalize_frame_to_standard_height(
+                    target_frame, target_height=STANDARD_CAPTURE_HEIGHT
+                )
+                logger.info(
+                    f"[SNAP] Кадр {camera_hardware_id} нормализован: "
+                    f"{_fw}x{_fh} -> {target_frame.shape[1]}x{target_frame.shape[0]}"
                 )
             success, enc_frame = cv2.imencode(
                 ".jpg", target_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85]
