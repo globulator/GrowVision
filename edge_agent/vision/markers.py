@@ -115,7 +115,11 @@ def measure_contour_metrics(
             h_mm = float(cnt_mm_2d[:, 1].max() - cnt_mm_2d[:, 1].min())
             cand_cm2 = area_mm2 / 100.0
             ratio_ok = True
-            if fallback_mm_per_px is not None and fallback_mm_per_px > 0 and area_px > 0:
+            if (
+                fallback_mm_per_px is not None
+                and fallback_mm_per_px > 0
+                and area_px > 0
+            ):
                 ref_cm2 = area_px * (fallback_mm_per_px**2) / 100.0
                 if ref_cm2 > 0:
                     ratio = cand_cm2 / ref_cm2

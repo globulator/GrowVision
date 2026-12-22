@@ -23,7 +23,7 @@ def run_relabel_batch(payload: dict[str, Any]) -> dict[str, Any]:
     """Пересчитывает список кадров одним экземпляром VisionPipeline без изменения весов CV."""
     items = payload.get("items")
     if not isinstance(items, list):
-        raise ValueError("Ожидается список items")
+        raise ValueError("Ожидается список items")  # noqa: TRY004
 
     model_path_raw = payload.get("model_path")
     model_path = Path(str(model_path_raw)) if model_path_raw else None

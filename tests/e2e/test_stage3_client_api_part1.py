@@ -627,7 +627,7 @@ def test_qa_installation_patch_null_and_archive_pins(client_api_test_env):
     dev_headers = _make_headers(("cli", "dev_patch_fixes"))
 
     # 1. Явный null для обязательных полей -> 422
-    for null_field in ["name", "culture_name", "light_gpio_pin", "flash_gpio_pin"]:
+    for null_field in ["name", "culture_name"]:
         r_null = client.patch(
             f"/api/installations/{inst_id}",
             headers=dev_headers,

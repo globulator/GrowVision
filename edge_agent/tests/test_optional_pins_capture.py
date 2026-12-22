@@ -187,4 +187,3 @@ def test_extract_channel_pins_optional_and_noop_setters(mock_hardware: HardwareM
     mock_hardware.set_flash(None, True)
     mock_hardware.set_flash([], True)
     assert mock_hardware.get_pin_state(4) is False
-    

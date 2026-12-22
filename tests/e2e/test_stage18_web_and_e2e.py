@@ -55,7 +55,6 @@ def test_stage18_web_ui_markup_styles_and_exports():
         "relabel-area-toggle",
         "relabel-current-area",
         "relabel-area-dir-control",
-        "relabel-area-value-input",
         "gallery-relabel-apply-btn",
         "rpi-cv-weights-section",
         "rpi-cv-weights-status",

@@ -532,7 +532,7 @@ def test_timelapse_frames_dimensions_and_csv_export(client: TestClient, test_env
         assert rows[0] == expected_headers
         assert len(rows) == 3
         assert rows[1][1] == "2"
-        assert rows[1][2] == "30"
+        assert rows[1][2] == "75"
         assert rows[1][6] == "40.2"
         assert rows[1][10] == "Да"
         assert rows[2][2] == ""

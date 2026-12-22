@@ -263,7 +263,9 @@ def test_sqlite_legacy_migration_preserves_fk_and_allows_nulls(tmp_path: Path):
 
     con = sqlite3.connect(db_file)
     con.execute("PRAGMA foreign_keys = ON;")
-    info = {r[1]: r[3] for r in con.execute("PRAGMA table_info(installations)").fetchall()}
+    info = {
+        r[1]: r[3] for r in con.execute("PRAGMA table_info(installations)").fetchall()
+    }
     assert info["light_gpio_pin"] == 0 and info["flash_gpio_pin"] == 0
 
     con.execute(

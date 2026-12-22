@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import contextlib
 import importlib.util
 import inspect
@@ -11,6 +10,7 @@ import json
 import math
 import subprocess
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -404,7 +404,9 @@ def _run_batch_vision_relabel(
                             "ok": True,
                             "out_path": str(dest),
                             "aruco_area_px": aruco_area,
-                            "measurements": [_measurement_to_dict(m) for m in measurements],
+                            "measurements": [
+                                _measurement_to_dict(m) for m in measurements
+                            ],
                         }
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -417,7 +419,9 @@ def _run_batch_vision_relabel(
                     )
             return results
         except Exception as exc:  # noqa: BLE001
-            logger.warning("In-process batch VisionPipeline relabel недоступен: %s", exc)
+            logger.warning(
+                "In-process batch VisionPipeline relabel недоступен: %s", exc
+            )
 
     # 2. Fallback: edge_agent/.venv/bin/python -m edge_agent.vision.relabel_batch_cli
     batch_cli = REPO_ROOT / "edge_agent" / "vision" / "relabel_batch_cli.py"
@@ -1018,7 +1022,7 @@ def relabel_capture(
             detail="Установка снимка не найдена",
         )
 
-    if aruco_action == "apply":
+    if aruco_action == "apply":  # noqa: SIM102
         if cap.aruco_area_px is None or float(cap.aruco_area_px) <= 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1038,7 +1042,9 @@ def relabel_capture(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Размер маркера ArUco должен быть больше 0 мм",
             )
-        prev_size = float(inst.aruco_size_mm) if inst.aruco_size_mm is not None else None
+        prev_size = (
+            float(inst.aruco_size_mm) if inst.aruco_size_mm is not None else None
+        )
         if prev_size is None or abs(prev_size - parsed_size) > 1e-6:
             inst.aruco_size_mm = parsed_size
             aruco_size_changed = True
@@ -1075,9 +1081,7 @@ def relabel_capture(
     detected_area_px = sum(float(m.area_px) for m in existing_measurements)
 
     has_plant_feedback = (
-        plant_count is not None
-        or area_direction is not None
-        or area_value is not None
+        plant_count is not None or area_direction is not None or area_value is not None
     )
     current_weights_state = get_cv_weights_state(db)
     if has_plant_feedback:
@@ -1137,7 +1141,11 @@ def relabel_capture(
             annotated_bytes, cv_measurements, cv_aruco_area_px = vision_res
             cv_weights_state = None
 
-        if aruco_action == "redetect" and not has_plant_feedback and annotated_bytes is None:
+        if (
+            aruco_action == "redetect"
+            and not has_plant_feedback
+            and annotated_bytes is None
+        ):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Детектор ArUco (OpenCV / edge_agent) недоступен на сервере",
@@ -1320,7 +1328,9 @@ def relabel_capture(
             )
             other_ann = resolve_media_abs_path(other_ann_rel, media_dir)
             other.annotated_image_path = other_ann_rel
-            had_marker = other.aruco_area_px is not None and float(other.aruco_area_px) > 0
+            had_marker = (
+                other.aruco_area_px is not None and float(other.aruco_area_px) > 0
+            )
             batch_items_u.append(
                 {
                     "capture_id": other.id,
@@ -1436,7 +1446,9 @@ def relabel_capture(
             .all()
         )
         for other in other_caps:
-            had_marker = other.aruco_area_px is not None and float(other.aruco_area_px) > 0
+            had_marker = (
+                other.aruco_area_px is not None and float(other.aruco_area_px) > 0
+            )
             if effective_aruco_apply_scope == "missing" and had_marker:
                 continue
             other.aruco_area_px = source_aruco_area_px
@@ -1516,7 +1528,9 @@ def relabel_capture(
                 batch_aruco_found_count += 1
             if other.raw_image_path and other.annotated_image_path:
                 other_raw = resolve_media_abs_path(other.raw_image_path, media_dir)
-                other_ann = resolve_media_abs_path(other.annotated_image_path, media_dir)
+                other_ann = resolve_media_abs_path(
+                    other.annotated_image_path, media_dir
+                )
                 if other_raw.is_file() and other_ann.is_file():
                     other_disp_rel = resolve_capture_display_rel_path(
                         other.raw_image_path, media_dir

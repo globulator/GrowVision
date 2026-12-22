@@ -21,8 +21,8 @@ from shared.pins import (
     hex_to_rgb01,
     normalize_hex_color,
     parse_gpio_pins,
-    rainbow_hex_steps,
     parse_optional_gpio_pins,
+    rainbow_hex_steps,
 )
 from shared.schemas import DetectedCamera, HeartbeatHardware
 

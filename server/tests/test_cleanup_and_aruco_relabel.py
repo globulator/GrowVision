@@ -40,7 +40,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f"sqlite:///{db_file}", connect_args={"check_same_thread": False}
     )
     Base.metadata.create_all(bind=engine)
-    session_factory = sessionmaker(autocommit=False, autoflush=False, expire_on_commit=False, bind=engine)
+    session_factory = sessionmaker(
+        autocommit=False, autoflush=False, expire_on_commit=False, bind=engine
+    )
 
     media_dir = tmp_path / "media"
     media_dir.mkdir(parents=True, exist_ok=True)
@@ -303,7 +305,9 @@ def test_relabel_aruco_clear_redetect_and_batch(env, monkeypatch: pytest.MonkeyP
         )
 
     assert (
-        client.post(f"/api/captures/{c1.id}/relabel", headers=dev_h, json={}).status_code
+        client.post(
+            f"/api/captures/{c1.id}/relabel", headers=dev_h, json={}
+        ).status_code
         == 422
     )
 
@@ -326,7 +330,9 @@ def test_relabel_aruco_clear_redetect_and_batch(env, monkeypatch: pytest.MonkeyP
             .count()
             == 0
         )
-        assert db.query(Capture).filter(Capture.id == c2.id).first().aruco_area_px == 600.0
+        assert (
+            db.query(Capture).filter(Capture.id == c2.id).first().aruco_area_px == 600.0
+        )
 
     fake_jpg = _jpeg_bytes((50, 120, 50))
     monkeypatch.setattr(
@@ -368,8 +374,12 @@ def test_relabel_aruco_clear_redetect_and_batch(env, monkeypatch: pytest.MonkeyP
     assert r_batch_clear.json()["batch_updated_count"] == 2
 
     with sf() as db:
-        assert db.query(Capture).filter(Capture.id == c1.id).first().aruco_area_px is None
-        assert db.query(Capture).filter(Capture.id == c2.id).first().aruco_area_px is None
+        assert (
+            db.query(Capture).filter(Capture.id == c1.id).first().aruco_area_px is None
+        )
+        assert (
+            db.query(Capture).filter(Capture.id == c2.id).first().aruco_area_px is None
+        )
         assert (
             db.query(Capture).filter(Capture.id == c_other.id).first().aruco_area_px
             == 700.0
