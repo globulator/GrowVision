@@ -500,6 +500,17 @@ export function initDbMaintenance() {
     });
   }
 
+  const cleanupToggleBtn = document.getElementById('db-cleanup-toggle');
+  const cleanupPanel = document.getElementById('db-cleanup-panel');
+  const cleanupBody = document.getElementById('db-cleanup-body');
+  if (cleanupToggleBtn && cleanupPanel && cleanupBody) {
+    cleanupToggleBtn.addEventListener('click', () => {
+      const isOpen = cleanupPanel.classList.toggle('is-open');
+      cleanupBody.classList.toggle('hidden', !isOpen);
+      cleanupToggleBtn.setAttribute('aria-expanded', String(isOpen));
+    });
+  }
+
   const cleanupPreviewBtn = document.getElementById('db-cleanup-preview-btn');
   const cleanupApplyBtn = document.getElementById('db-cleanup-apply-btn');
   const rollbackBtn = document.getElementById('db-rollback-btn');

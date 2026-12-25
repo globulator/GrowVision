@@ -4840,3 +4840,38 @@ input[type="number"] {
     padding: 0 12px;
   }
 }
+
+.db-cleanup-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.db-cleanup-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted, #9ca3af);
+  transition: transform 0.2s ease;
+}
+
+.db-cleanup-panel.is-open .db-cleanup-chevron {
+  transform: rotate(180deg);
+}
+
+.db-cleanup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.db-cleanup-body.hidden {
+  display: none;
+}
