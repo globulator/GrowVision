@@ -84,6 +84,7 @@ def normalize_jpeg_to_standard_height(
         return jpeg_bytes
     return enc.tobytes()
 
+
 logger = get_logger("edge_agent.hardware")
 
 

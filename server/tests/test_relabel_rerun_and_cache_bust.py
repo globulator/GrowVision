@@ -1,14 +1,14 @@
 """Тесты cache-busting ?v=<mtime_ns> и переразметки с area_direction='none'."""
 
-from collections.abc import Generator
-from datetime import UTC, datetime, timedelta
 import json
 import os
+from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -19,7 +19,13 @@ from server.core import relabel_service
 from server.core.live_manager import live_manager
 from server.core.state import app_state
 from server.db.database import Base
-from server.db.models import Capture, EdgeCommand, Installation, PlantMeasurement, SystemSetting
+from server.db.models import (
+    Capture,
+    EdgeCommand,
+    Installation,
+    PlantMeasurement,
+    SystemSetting,
+)
 from server.main import app
 
 
@@ -155,7 +161,9 @@ def test_relabel_area_none_reruns_single_and_batch_without_shifting_weights(
                 value=json.dumps(initial_weights, ensure_ascii=False),
             )
         )
-        inst = Installation(name="RerunTest", culture_name="Базилик", aruco_size_mm=50.0)
+        inst = Installation(
+            name="RerunTest", culture_name="Базилик", aruco_size_mm=50.0
+        )
         db.add(inst)
         db.commit()
         db.refresh(inst)
@@ -226,9 +234,7 @@ def test_relabel_area_none_reruns_single_and_batch_without_shifting_weights(
         )
         assert len(single_calls) == 1
         assert single_calls[0]["area_direction"] is None
-        assert res_single["annotated_url"].startswith(
-            f"/media/{inst.id}/ann_1.jpg?v="
-        )
+        assert res_single["annotated_url"].startswith(f"/media/{inst.id}/ann_1.jpg?v=")
         assert res_single["total_area_cm2"] == pytest.approx(100.0, abs=0.05)
 
         stored_after_single = json.loads(

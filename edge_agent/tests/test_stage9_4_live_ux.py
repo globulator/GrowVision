@@ -99,7 +99,15 @@ def test_capture_ustreamer_snapshot_without_pausing_live(tmp_path: Path):
         hw_cap_mock.assert_not_called()
         assert mock_client.upload_capture.call_count == 2
         uploaded_raw = mock_client.upload_capture.call_args_list[0][0][1]
-        assert uploaded_raw == jpeg_snap
+        from edge_agent.hardware import STANDARD_CAPTURE_HEIGHT
+
+        decoded = cv2.imdecode(
+            np.frombuffer(uploaded_raw, dtype=np.uint8), cv2.IMREAD_COLOR
+        )
+        assert decoded is not None
+        assert decoded.shape[0] == STANDARD_CAPTURE_HEIGHT
+        mean_bgr = decoded.mean(axis=(0, 1))
+        assert np.allclose(mean_bgr, (20, 200, 40), atol=5)
 
 
 def test_snap_pauses_live_only_when_snapshot_unavailable(tmp_path: Path):

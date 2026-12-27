@@ -29,7 +29,7 @@ from server.core.light_state import (
     sync_app_state_pins,
 )
 from server.core.relabel_service import relabel_capture
-from server.core.rgb import resolve_capture_display_rel_path, build_versioned_media_url
+from server.core.rgb import build_versioned_media_url, resolve_capture_display_rel_path
 from server.core.state import EphemeralSnapshot, app_state
 from server.core.system_status import (
     build_debug_info,

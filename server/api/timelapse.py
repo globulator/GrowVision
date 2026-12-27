@@ -1,8 +1,8 @@
-from functools import lru_cache
 import statistics
 import subprocess
 import tempfile
 from datetime import UTC
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -20,7 +20,7 @@ from server.api.deps import (
 from server.api.edge import get_media_dir
 from server.config import get_settings
 from server.core.area import calculate_capture_area_display
-from server.core.rgb import resolve_capture_display_rel_path, build_versioned_media_url
+from server.core.rgb import build_versioned_media_url, resolve_capture_display_rel_path
 from server.db.models import Camera, Capture, Installation, User
 from shared.logger import get_logger
 
@@ -186,9 +186,7 @@ def get_timelapse_frames(
                 is_aruco_outlier = True
 
         fallback_aruco_px = (
-            local_median_aruco_px
-            if local_median_aruco_px is not None
-            else own_aruco_px
+            local_median_aruco_px if local_median_aruco_px is not None else own_aruco_px
         )
 
         has_aruco_marker = own_aruco_px is not None
@@ -253,7 +251,9 @@ def get_timelapse_frames(
                 "camera_id": cap.camera_id,
                 "captured_at": format_utc_z(cap.captured_at),
                 "raw_url": build_versioned_media_url(
-                    resolve_capture_display_rel_path(cap.raw_image_path, get_media_dir()),
+                    resolve_capture_display_rel_path(
+                        cap.raw_image_path, get_media_dir()
+                    ),
                     get_media_dir(),
                 ),
                 "annotated_url": build_versioned_media_url(

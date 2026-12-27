@@ -334,7 +334,9 @@ def test_save_controls_next_frame_vs_all_gallery_preserves_originals(
     assert save_next.json()["updated_captures"] == 0
 
     frames_after_next = client.get(f"/api/timelapse/{inst_id}/frames").json()["frames"]
-    assert frames_after_next[0]["raw_url"] == f"/media/{inst_id}/raw_{cap1_id}.jpg"
+    assert frames_after_next[0]["raw_url"].startswith(
+        f"/media/{inst_id}/raw_{cap1_id}.jpg?v="
+    )
 
     # 3. Загружаем второй плановый снимок (после смены RGB) -> у него появляется rgb_raw_...jpg
     meta2 = {
@@ -358,8 +360,12 @@ def test_save_controls_next_frame_vs_all_gallery_preserves_originals(
     cap2_id = up2.json()["capture_id"]
 
     frames_with_new = client.get(f"/api/timelapse/{inst_id}/frames").json()["frames"]
-    assert frames_with_new[0]["raw_url"] == f"/media/{inst_id}/raw_{cap1_id}.jpg"
-    assert frames_with_new[1]["raw_url"] == f"/media/{inst_id}/rgb_raw_{cap2_id}.jpg"
+    assert frames_with_new[0]["raw_url"].startswith(
+        f"/media/{inst_id}/raw_{cap1_id}.jpg?v="
+    )
+    assert frames_with_new[1]["raw_url"].startswith(
+        f"/media/{inst_id}/rgb_raw_{cap2_id}.jpg?v="
+    )
     rgb_file_2 = media_dir / str(inst_id) / f"rgb_raw_{cap2_id}.jpg"
     r2, g2, b2 = _read_center_rgb(rgb_file_2.read_bytes())
     assert abs(r2 - 100) <= 6 and abs(g2 - 200) <= 6 and abs(b2 - 100) <= 6
@@ -381,8 +387,12 @@ def test_save_controls_next_frame_vs_all_gallery_preserves_originals(
 
     # Отфильтрованные копии созданы для обоих кадров и отдаются в галерее
     frames_all = client.get(f"/api/timelapse/{inst_id}/frames").json()["frames"]
-    assert frames_all[0]["raw_url"] == f"/media/{inst_id}/rgb_raw_{cap1_id}.jpg"
-    assert frames_all[1]["raw_url"] == f"/media/{inst_id}/rgb_raw_{cap2_id}.jpg"
+    assert frames_all[0]["raw_url"].startswith(
+        f"/media/{inst_id}/rgb_raw_{cap1_id}.jpg?v="
+    )
+    assert frames_all[1]["raw_url"].startswith(
+        f"/media/{inst_id}/rgb_raw_{cap2_id}.jpg?v="
+    )
     r1, g1, b1 = _read_center_rgb(
         (media_dir / str(inst_id) / f"rgb_raw_{cap1_id}.jpg").read_bytes()
     )
@@ -396,8 +406,12 @@ def test_save_controls_next_frame_vs_all_gallery_preserves_originals(
     )
     assert save_reset.status_code == 200
     frames_reset = client.get(f"/api/timelapse/{inst_id}/frames").json()["frames"]
-    assert frames_reset[0]["raw_url"] == f"/media/{inst_id}/raw_{cap1_id}.jpg"
-    assert frames_reset[1]["raw_url"] == f"/media/{inst_id}/raw_{cap2_id}.jpg"
+    assert frames_reset[0]["raw_url"].startswith(
+        f"/media/{inst_id}/raw_{cap1_id}.jpg?v="
+    )
+    assert frames_reset[1]["raw_url"].startswith(
+        f"/media/{inst_id}/raw_{cap2_id}.jpg?v="
+    )
     assert not (media_dir / str(inst_id) / f"rgb_raw_{cap1_id}.jpg").exists()
 
 

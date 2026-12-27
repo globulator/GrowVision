@@ -25,7 +25,11 @@ from server.core.cv_calibration_service import (
     get_cv_weights_state,
     save_cv_weights_state,
 )
-from server.core.rgb import resolve_capture_display_rel_path, resolve_media_abs_path, build_versioned_media_url
+from server.core.rgb import (
+    build_versioned_media_url,
+    resolve_capture_display_rel_path,
+    resolve_media_abs_path,
+)
 from server.db.models import (
     Capture,
     EdgeCommand,
@@ -532,9 +536,7 @@ def _build_capture_relabel_summary(
             resolve_capture_display_rel_path(cap.raw_image_path, media_dir),
             media_dir,
         ),
-        "annotated_url": build_versioned_media_url(
-            cap.annotated_image_path, media_dir
-        ),
+        "annotated_url": build_versioned_media_url(cap.annotated_image_path, media_dir),
         "aruco_area_px": (
             float(cap.aruco_area_px) if cap.aruco_area_px is not None else None
         ),
@@ -1126,7 +1128,9 @@ def relabel_capture(
     cv_measurements: list[dict[str, Any]] | None = None
     cv_aruco_area_px: float | None = None
     cv_weights_state: dict[str, Any] | None = None
-    need_vision = has_plant_feedback or area_rerun_requested or aruco_action == "redetect"
+    need_vision = (
+        has_plant_feedback or area_rerun_requested or aruco_action == "redetect"
+    )
 
     if need_vision:
         vision_res = _run_vision_relabel(
